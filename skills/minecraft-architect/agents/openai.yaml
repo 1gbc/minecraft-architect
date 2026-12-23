@@ -1,0 +1,4 @@
+interface:
+  display_name: "Minecraft 建筑师"
+  short_description: "按参考图或文字搭建 Minecraft 建筑，生成蓝图、独立存档和多视角预览"
+  default_prompt: "用 $minecraft-architect 根据参考图或我的描述设计可进入的 Minecraft 建筑，检查动线，交付可用蓝图和多视角预览。"

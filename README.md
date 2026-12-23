@@ -1,0 +1,93 @@
+# Minecraft 建筑师 · Minecraft Architect
+
+把一张参考图或一段描述交给 Codex，搭出能走进去的 **Minecraft Java 1.21.1** 建筑。你可以拿到 WorldEdit 蓝图、Litematica 投影、独立创造模式存档，以及从实际方块生成的多视角预览。
+
+[下载 Skill](https://github.com/1gbc/minecraft-architect/releases/latest/download/minecraft-architect.zip) · [下载示例](#examples) · [单独运行 Python](#python) · [English](#english)
+
+## 在 Codex 里安装
+
+复制下面这句话发给 Codex。
+
+```text
+$skill-installer 请从 https://github.com/1gbc/minecraft-architect/tree/main/skills/minecraft-architect 安装 minecraft-architect
+```
+
+安装后，在下一条消息里试试这个例子。
+
+```text
+$minecraft-architect 在 41 × 35 格的河岸地块上建一座两层茶馆。南面临街，
+北面临水。希望站在门口就能看见河，楼上有能走出去的露台。
+请检查从街道到露台的路线，给我 Java 1.21.1 存档、正面图和剖面图。
+```
+
+生成文件需要 Python 3.10+、NumPy 和 Pillow。首次使用时，可让 Codex 在当前项目的虚拟环境里安装缺少的依赖。普通预览只用 CPU，无需本地游戏客户端。
+
+<details>
+<summary>手动安装 ZIP</summary>
+
+下载 [minecraft-architect.zip](https://github.com/1gbc/minecraft-architect/releases/latest/download/minecraft-architect.zip)，把其中的 `minecraft-architect` 文件夹解压到 `~/.codex/skills/`。Windows 默认目录为 `%USERPROFILE%\.codex\skills\`。设置了 `CODEX_HOME` 时使用它下面的 `skills` 目录。已有同名目录请先备份。
+
+确认路径为 `skills/minecraft-architect/SKILL.md`，同层应有 `agents`、`references` 和 `scripts`。如果当前会话没有识别到技能，请新开会话。
+
+</details>
+
+<a id="examples"></a>
+
+## 直接下载建筑
+
+![观澜书屋暮景。书形招牌下是临街入口，屋顶有三扇天窗。](docs/river-bookshop-cover.png)
+
+*观澜书屋 · 河岸店。穿过一层书厅，沿右侧楼梯上楼，从二层走到临河露台。*
+
+| 建筑源码 | 宽 × 高 × 深 | WorldEdit | Litematica | Java 1.21.1 |
+| --- | --- | --- | --- | --- |
+| [观澜书屋](skills/minecraft-architect/scripts/examples/river_bookshop.py) | 43 × 25 × 39 | [蓝图](https://github.com/1gbc/minecraft-architect/releases/latest/download/river-bookshop.schem) | [投影](https://github.com/1gbc/minecraft-architect/releases/latest/download/river-bookshop.litematic) | [存档](https://github.com/1gbc/minecraft-architect/releases/latest/download/river-bookshop-world.zip) |
+| [星潮礼堂](skills/minecraft-architect/scripts/examples/rose_hall.py) | 141 × 84 × 141 | [蓝图](https://github.com/1gbc/minecraft-architect/releases/latest/download/rose-hall.schem) | [投影](https://github.com/1gbc/minecraft-architect/releases/latest/download/rose-hall.litematic) | [存档](https://github.com/1gbc/minecraft-architect/releases/latest/download/rose-hall-world.zip) |
+
+| 星潮礼堂 · 四面门廊和彩色穹顶 | 剖面 · 水池、环廊与吊灯 |
+| --- | --- |
+| ![星潮礼堂整体](docs/rose-hall-iso.png) | ![星潮礼堂剖视](docs/rose-hall-cut.png) |
+
+**想直接进世界**，请下载对应的存档 ZIP，把含 `level.dat` 的整个文件夹解压到 Java 1.21.1 实例的 `saves` 目录，保留已有世界。想放进自己的地图，可用支持 Sponge v3 的 WorldEdit 导入 `.schem`，或用 Litematica 加载 `.litematic`。两者原点都在设计范围的西北底角。粘贴前建议备份地图。
+
+预览使用方块几何与程序材质，剖面用 CPU 绘制。两个示例的三种格式已在本地逐格比对，路线按简化碰撞模型检查。尚未在游戏里加载、粘贴或实走。
+
+<a id="python"></a>
+
+## 单独运行 Python
+
+下载并解压[仓库源码](https://github.com/1gbc/minecraft-architect/archive/refs/heads/main.zip)，在仓库根目录、已激活的 Python 3.10+ 虚拟环境内执行。
+
+```sh
+python -m pip install -r skills/minecraft-architect/requirements.txt
+python -B skills/minecraft-architect/scripts/build.py skills/minecraft-architect/scripts/examples/river_bookshop.py --name shop --out work/shop --formats schem,litematic,world --views cover,cut,detail --strict
+```
+
+打开 `work/shop` 查看三个游戏文件、PNG、材料表和 `shop-check.json`。重跑时换一个输出目录。只看草稿可加 `--draft`。可选的 `--studio dusk` 暮景与 `--studio day` 日景需要 `moderngl` 和可创建独立上下文的 OpenGL 3.3 驱动。
+
+设计文件是会在本机执行的 Python 代码。请只运行自己编写或已审查的脚本。命令行负责构建和检查，按参考图或文字设计的步骤由 Codex 完成。
+
+- [编写第一个设计](skills/minecraft-architect/references/toolkit.md) · [构图与地标复刻](skills/minecraft-architect/references/design.md) · [地形衔接](skills/minecraft-architect/references/landscape.md) · [取景与材质](skills/minecraft-architect/references/photography.md)
+- 用 `python -B -m unittest discover -s tests -v` 验证两个示例和草稿模式。发布文件的 [SHA-256 校验值](https://github.com/1gbc/minecraft-architect/releases/latest/download/SHA256SUMS.txt) 随安装包提供。
+- 工具使用 Java 1.21.1 原版方块。[方块数据来源](skills/minecraft-architect/THIRD_PARTY_NOTICES.md) 随包附带。需要 GTNH 1.7.10 的旧版蓝图可使用 [GTNH 建筑师](https://github.com/1gbc/gtnh-architect)。
+
+欢迎所有人下载、安装并用这个技能和示例创作自己的建筑。项目不包含游戏客户端、原版贴图、模组或玩家存档，与 Mojang、Microsoft、WorldEdit 和 Litematica 官方无隶属关系。
+
+<a id="english"></a>
+
+## English quick start
+
+Use the install prompt below in Codex, or extract [minecraft-architect.zip](https://github.com/1gbc/minecraft-architect/releases/latest/download/minecraft-architect.zip) into `~/.codex/skills/`. The guides are in Chinese. Building uses Python 3.10+, NumPy and Pillow. The [Python commands](#python) also work without Codex.
+
+```text
+$skill-installer Install https://github.com/1gbc/minecraft-architect/tree/main/skills/minecraft-architect
+```
+
+Then try this request.
+
+```text
+$minecraft-architect Build a two-story riverside bookshop with a walkable roof terrace.
+Check the stairs and export a Java 1.21.1 world ZIP, a .schem and an interior preview.
+```
+
+You can also [download the sample buildings](#examples) without installing the skill. The previews are rendered from block data. File checks and static route checks do not guarantee in-game behavior.
