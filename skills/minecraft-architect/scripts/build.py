@@ -207,15 +207,31 @@ def main():
                     {"schem": sponge, "litematic": litematic}[fmt](b, dest)
                 r["verified_files"].append(dest.name)
         summary(stage, key, b, r)
-        files = list(stage.iterdir())
-        conflict = [f.name for f in files if (p.out / f.name).exists()]
-        if conflict and not p.replace:
+        report = p.out / f"{key}-check.json"
+        files = sorted(stage.iterdir(), key=lambda f: f.name == report.name)
+        conflict = []
+        for f in files:
+            dest = p.out / f.name
+            if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+                parser.error(f"Expected a regular output file at {dest}")
+            if not p.replace and dest.exists():
+                conflict.append(f.name)
+        if conflict:
             parser.error(
                 f"Output exists: {conflict}. Choose a new --out or --name, or --replace own files."
             )
-        for f in files:
-            os.replace(f, p.out / f.name)
-            logical_files.append(f.name)
+        try:
+            # The report identifies a complete delivery. Retire it only after
+            # preflight, before the first replacement, and publish its successor last.
+            if p.replace:
+                report.unlink(missing_ok=True)
+            for f in files:
+                os.replace(f, p.out / f.name)
+                logical_files.append(f.name)
+        except OSError as exc:
+            parser.error(
+                f"Incomplete output. Retry in a fresh directory. Published {logical_files}. {exc}"
+            )
     print(
         json.dumps(
             {
