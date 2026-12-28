@@ -5,7 +5,7 @@ uniform bool shortMirror,quantizeUV;
 // Match the reference sampler on the tested RTX hardware: 8 fractional
 // texel bits and at least 21 normalized coordinate bits.
 const uint UV_GRID=8192u*256u;
-uniform float farZ;
+uniform float nearZ,farZ;
 
 ivec2 bedPixel(ivec2 p){
     return ivec2(p.x,p.y%textureSize(bedDepth,0).y);
@@ -34,7 +34,7 @@ vec2 waterSlope(vec2 q,float cosine){
 }
 
 float waterPath(float z,vec3 ray,float cosine){
-    float bottom=span>0.?z*farZ:.05/(1.-z+z*(.05/farZ));
+    float bottom=span>0.?z*farZ:nearZ/(1.-z+z*(nearZ/farZ));
     float segment=(bottom-(view*(p-eye)).z)/max(.001,(view*ray).z);
     // Snell approximation with index 4/3. Keep some straight-ray distance
     // because the actual opaque sample can be a far wall instead of the floor.
@@ -87,7 +87,7 @@ vec3 waterBody(out vec3 albedo,out float alpha,out vec2 slope){
     float shallow=1.-smoothstep(.85,2.45,d);
     albedo=mix(vec3(.217,.379,.650),vec3(.067,.179,.310),1.-exp(-.21*d));
     albedo+=shallow*vec3(-.036,-.011,.062);
-    albedo*=1.+7.*dot(slope,sun.xz)*field.x*field.x;
+    albedo*=1.+7.*dot(slope,solar.xz)*smoothstep(-.04,.19,solar.y)*field.x*field.x;
     alpha=1.-.790*exp(-.119*(d+.78*shallow));
     return refraction(slope,d,z,alpha);
 }

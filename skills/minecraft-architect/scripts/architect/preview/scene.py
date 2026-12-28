@@ -73,6 +73,9 @@ class Scene:
     ):
         h, d, w = data.shape
         ox, oy, oz = map(index, origin)
+        # Mesh coordinates are signed 32-bit cells, later used for local array indices.
+        if any(start < -(2**31) or start + size > 2**31 for start, size in ((ox, w), (oy, h), (oz, d))):
+            raise ValueError("Scene cells must fit signed 32-bit coordinates")
         palette = [canonical(p) for p in palette]
         if not len(palette) or palette[0] != AIR or len(palette) > 65536:
             raise ValueError("Use a Java palette of up to 65536 states with air at index 0")
@@ -193,12 +196,12 @@ class Scene:
         size=(1280, 720),
         gamma=0.5,
         time=6000,
-        chunks=16,
+        chunks=None,
         mips=4,
         flicker=0.0,
         tick=0,
     ):
-        """World eye/target, horizontal FOV, clear plains. Return an RGB PIL image."""
+        """Return an RGB image for a world eye/target and horizontal FOV. Legacy chunks is ignored."""
         self.check_build()
         width, height = map(index, size)
         eye = np.asarray(eye, dtype=float)
@@ -215,17 +218,17 @@ class Scene:
             or min(width, height) < 1
             or width * height > 32_000_000
             or not 0 <= mips <= 4
-            or not 2 <= chunks <= 32
         ):
-            raise ValueError("Check FOV, resolution, mipmaps (0..4) or render distance (2..32 chunks)")
-        basis = vectors(delta).astype(float)
+            raise ValueError("Check FOV, resolution or mipmaps (0..4)")
+        # Do not round the camera axes to float32 before projecting distant cells.
+        basis = vectors(delta, dtype=float)
         focal = width / (2 * math.tan(math.radians(fov) * 0.5))
         lut = _lookup(gamma, time, flicker)
         day = min(1, max(0, 2 * light.sun_cos(time) + 0.5))
         sky = self.sky * day
-        fog = self.fog * (day * np.array([0.94, 0.94, 0.91]) + np.array([0.06, 0.06, 0.09]))
-        fog = sky + (fog - sky) * (0.25 + 0.75 * chunks / 32) ** 0.25
-        distance = float(chunks * 16)
+        # Preserve the default plains horizon palette on the sky alone.
+        horizon = self.fog * (day * np.array([0.94, 0.94, 0.91]) + np.array([0.06, 0.06, 0.09]))
+        horizon = sky + (horizon - sky) * 0.625**0.25
         table = animated(self.table, self.animations, index(tick))
         image, depth = raster.background(
             width,
@@ -234,8 +237,7 @@ class Scene:
             basis,
             focal,
             sky,
-            fog,
-            distance,
+            horizon,
             self.bounds,
             self.surface,
             self.floor_id,
@@ -243,20 +245,7 @@ class Scene:
             lut,
             index(mips),
         )
-        args = (
-            image,
-            depth,
-            eye,
-            basis,
-            focal,
-            fog,
-            distance,
-            self.faces,
-            self.levels,
-            self.water,
-            table,
-            lut,
-        )
+        args = image, depth, eye, basis, focal, self.faces, self.levels, self.water, table, lut
         raster.draw(*args, self.opaque, index(mips))
         if len(self.blend):
             x, y, z = self.centers.T

@@ -3,7 +3,8 @@
 #include "lighting.glsl"
 in vec2 uv;
 flat in ivec4 sprite;
-in vec3 p, field;
+in vec3 p;
+in vec4 field;
 flat in vec3 normal;
 flat in vec4 tint;
 flat in vec4 material;
@@ -12,12 +13,13 @@ uniform sampler2D mirrorTex;
 uniform vec3 eye;
 uniform vec2 frame,scale;
 uniform mat3 view;
-uniform float span,waveTime;
-out vec4 color;
+uniform float span,waveTime,glassCoverage;
+layout(location=0,index=0) out vec4 color;
+layout(location=0,index=1) out vec4 opacity;
 
 #include "water.glsl"
 
-void reflection(inout vec3 rgb,inout float alpha,vec2 slope){
+void reflection(inout vec3 rgb,inout float alpha,vec2 slope,inout vec3 excess){
     vec3 ray=span>0.?transpose(view)[2]:normalize(p-eye);
     float cosine=clamp(-dot(ray,normal),0.,1.);
     bool water=material.z>.5;
@@ -38,14 +40,22 @@ void reflection(inout vec3 rgb,inout float alpha,vec2 slope){
         else env.rgb=filteredWater(uvMirror,env.rgb);
     }
     if(env.a<.999) return;
-    // Only the visible sun disk in the reflected sky has radiance above this threshold.
+    // The half-float mirror is neutral. Test the solar highlight before exposure.
     f=mix(f,.77,smoothstep(1.35,2.8,env.g));
+    // Ease in the reflection at the 9% coverage threshold.
+    if(!water) f*=smoothstep(.085,.135,glassCoverage);
     float transmit=alpha*(1.-f);
     alpha=transmit+f;
-    rgb=(min(env.rgb,vec3(1.))*f+rgb*transmit)/alpha;
+    // Keep the neutral highlight roll-off, then expose the reflection once.
+    vec3 reflectionColor=gain*shoulder(env.rgb);
+    if(alpha>0.) rgb=(reflectionColor*f+rgb*transmit)/alpha;
+    // RGBA8 clamps the source before blending. Carry only the lost reflected
+    // light in the second source's RGB, leaving transmission on its alpha.
+    excess=max(vec3(0.),min((rgb-1.)*alpha,(reflectionColor-1.)*f));
 }
 
 void main(){
+    float area=footprint(sprite,uv);
     bool mirrored=dot(clipPlane.xyz,clipPlane.xyz)>.5;
     // Retain a sliver at the seam so rounded edge samples cannot see through a sill.
     if(mirrored && dot(clipPlane,vec4(p,1.))<-.002) discard;
@@ -53,27 +63,37 @@ void main(){
     bool blend=material.y>1.5 || material.w<.5;
     bool cut=material.y==1.;
     bool pool=!mirrored && !structural && material.z>.5 && normal.y>.999;
-    vec4 layer=pool?vec4(1.):cut?texelAt(sprite,uv,0):sampleTile(sprite,uv,uv);
+    vec4 layer=pool?vec4(1.):cut?texelAt(sprite,uv,0):sampleTile(sprite,uv,area);
     if(layer.a<(cut?.1:.5) && !blend) discard;
     if(material.w<.5 && material.y<1.5) layer.a=step(cut?.1:.5,layer.a);
     vec3 base=layer.rgb*tint.rgb;
     vec2 slope=vec2(0.);
     vec3 distortion=vec3(0.);
     if(pool) distortion=waterBody(base,layer.a,slope);
-    vec3 rgb=base*lighting(p,normal,field);
-    rgb=surfaceColor(rgb,field.x,span>0.?0.:length(eye-p));
+    float contact;
+    vec3 rgb=base*lighting(p,normal,field,contact);
+    rgb=surfaceColor(rgb,field.x,span>0.?0.:length(eye-p),mirrored);
     if(lamp>0. && !structural){
         // Keep the intrinsic texture contrast, including trim on luminous blocks.
-        float face=.941+.046*normal.y;
-        rgb=mix(rgb,pow(base,vec3(1.065))*face,clamp(lamp*1.4,0.,1.));
+        float face=.925+.032*normal.y;
+        vec3 emitter=pow(base,vec3(1.09))*face;
+        rgb=mix(rgb,mirrored?emitter:gain*emitter,clamp(lamp*1.4,0.,1.));
     }
     rgb+=distortion;
+    vec3 excess=vec3(0.);
     vec4 plane=material.z>.5?waterPlane:glassPlane;
     if(blend && (material.z>.5 || material.w!=1.) &&
        dot(plane.xyz,normal)>.999 && abs(dot(plane,vec4(p,1.)))<.009)
-        reflection(rgb,layer.a,slope);
+        reflection(rgb,layer.a,slope,excess);
     if(blend && layer.a==0.) discard;
-    // The opaque target's spare channel holds the normal index for contact shading.
-    float axis=mirrored || (lamp>0. && !structural) ? 0. : tint.a;
-    color=vec4(min(rgb,vec3(1.)),blend?layer.a:axis);
+    // Three bits of face ID and five of indirect weight in the existing RGBA8 target.
+    float code=(tint.a*256.+round(31.*contact))/255.;
+    if(lamp>0. && !structural) code=(224.+round(31.*lamp))/255.;
+    // MAX replaces a face with 224 (no contact), but preserves a brighter lamp.
+    // Opacity controls RGB independently, without another render target.
+    if(blend) code=max(code,224./255.);
+    if(mirrored) code=0.;
+    color=vec4(mirrored?rgb:min(rgb,vec3(1.)),code);
+    opacity=vec4(layer.a);
+    opacity.rgb+=excess;
 }

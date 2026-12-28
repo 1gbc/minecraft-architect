@@ -13,9 +13,10 @@ in vec4 fluid;
 uniform mat3 view;
 uniform vec3 eye;
 uniform vec2 scale;
-uniform float span, farZ;
+uniform float span, nearZ, farZ;
 in vec3 light0, light1, light2, light3;
-out vec3 p, field;
+out vec3 p;
+out vec4 field;
 flat out vec3 normal;
 flat out vec4 tint;
 #endif
@@ -44,10 +45,11 @@ void main(){
     vec4 n=dataAt(6);
     normal=n.xyz;
     vec3 channels[4]=vec3[4](light0,light1,light2,light3);
-    // Neutralize the baked axis factor; keep vertex AO and both independent light levels.
-    field=min(vec3(1.),channels[i]*vec3(255./240.,255./240.,n.w));
+    // Decode before interpolation. The last component mixes warm and cool light.
+    vec3 c=channels[i];
+    float lamp=round(c.y*255.);
+    field=min(vec4(1.),vec4(c.x*255./240.,mod(lamp,64.)/60.,c.z*n.w,floor(lamp/64.)/3.));
     vec3 rel=view*(pos-eye);
-    float nearZ=.05;
     if(span>0.)
         gl_Position=vec4(rel.xy*scale,2.*rel.z/farZ-1.,1.);
     else

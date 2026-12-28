@@ -12,6 +12,7 @@ try:
         from ..client import cache_root
 
         config.CACHE_DIR = str(cache_root() / "numba")
+    from . import irradiance as irradiance
     from .scene import Scene
 except RuntimeError as exc:
     # Numba resolves @njit(cache=True) during import, before any scene is built.

@@ -109,7 +109,9 @@ def previews(b, p, stage, views, layers, cut_z, report):
                     if p.studio:
                         from architect.studio import Studio
 
-                        studio = cleanup.enter_context(Studio(b, p.studio, p.samples, jar=assets))
+                        studio = cleanup.enter_context(
+                            Studio(b, p.studio, p.samples, jar=assets, **p.sun)
+                        )
                         scene = studio.scene
                     else:
                         scene = Scene.from_build(b, assets)
@@ -154,7 +156,15 @@ def previews(b, p, stage, views, layers, cut_z, report):
             if studio is not None and studio.ctx is not None and label != "cut":
                 try:
                     save(studio.render(width=p.width, **kwargs), dest)
-                    info.update(renderer="studio", light=p.studio, samples=p.samples)
+                    info.update(renderer="studio", light=studio.light, samples=p.samples)
+                    if studio.sun is not None:
+                        info.update(
+                            time=studio.sun.time,
+                            sun_elevation=studio.sun.elevation,
+                            sun_azimuth=studio.sun.azimuth,
+                            exposure=studio.sun.exposure,
+                            lift=studio.lift,
+                        )
                 except PreviewError as exc:
                     warn(str(exc))
             elif p.vanilla and scene is not None and "eye" in kwargs:
@@ -218,14 +228,25 @@ def main():
     preview = parser.add_mutually_exclusive_group()
     preview.add_argument(
         "--studio",
-        choices=("day", "dusk", "solid"),
-        help="Daylight, dusk or structural fill. Needs Numba, ModernGL 5, OpenGL 3.3 "
+        nargs="?",
+        const="studio",
+        choices=("studio", "solid", "day", "dusk"),
+        metavar="solid",
+        help="Photographic lighting or fixed structural fill. Needs Numba, ModernGL 5, OpenGL 3.3 "
         "and the Java 1.21.1 client. Cuts and layers use the basic CPU preview.",
     )
     preview.add_argument(
         "--vanilla",
         action="store_true",
         help="CPU perspective views (cover, detail, cameras) using Numba and the Java 1.21.1 client",
+    )
+    parser.add_argument(
+        "--time", help="Studio world ticks (wraps at 24000) or day, noon, dusk, night, midnight"
+    )
+    parser.add_argument("--sun-elevation", type=float, help="Solar altitude in degrees (-90 to 90)")
+    parser.add_argument("--sun-azimuth", type=float, help="Degrees clockwise from north towards east")
+    parser.add_argument(
+        "--exposure", type=float, help="Studio exposure in EV, -24 to +24 (default 0, +1 doubles light)"
     )
     parser.add_argument(
         "--samples", type=int, help="Studio samples per pixel, 1..256 (draft 4, final 9)"
@@ -251,7 +272,27 @@ def main():
         action="store_true",
         help="Replace only the files generated in this run. Other files are kept.",
     )
-    p = parser.parse_args()
+    args = sys.argv[1:]
+    for i in range(len(args) - 2, -1, -1):
+        value = args[i + 1]
+        if args[i] == "--studio" and value.lower().endswith(".py"):
+            args[i] = "--studio=studio"
+        elif args[i] == "--exposure" and re.match(r"-[.\d]", value):
+            # Older argparse versions read negative numbers such as -1e-3 as options.
+            args[i : i + 2] = ["--exposure=" + value]
+    p = parser.parse_args(args)
+    p.sun = dict(
+        time=p.time, sun_elevation=p.sun_elevation, sun_azimuth=p.sun_azimuth, exposure=p.exposure
+    )
+    if any(v is not None for v in p.sun.values()):
+        if not p.studio:
+            parser.error("Use --studio for time, sun controls and --exposure")
+        from architect.daylight import lighting
+
+        try:
+            lighting(p.studio, **p.sun)
+        except ValueError as exc:
+            parser.error(str(exc))
     if p.width is None:
         p.width = (800 if p.draft else 2560) if p.studio or p.vanilla else 980
     if p.samples is not None and (not p.studio or not 1 <= p.samples <= 256):

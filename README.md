@@ -65,7 +65,7 @@ python -B skills/minecraft-architect/scripts/build.py skills/minecraft-architect
 
 打开 `work/shop` 查看三个游戏文件、PNG、材料表和 `shop-check.json`。重跑时换一个输出目录。只看草稿可加 `--draft`。交付前确认命令成功，并核对本轮报告的 `verified_files`。
 
-需要原版材质时，见[增强预览](skills/minecraft-architect/references/photography.md#增强预览)。用 `--vanilla` 检查透视图里的贴图和朝向。`--studio day` 看日照，`--studio dusk` 看暮色和灯光，`--studio solid` 看暗处构造。剖面和分层始终用普通 CPU。
+需要原版材质时，见[增强预览](skills/minecraft-architect/references/photography.md#增强预览)。用 `--vanilla` 检查透视图里的贴图和朝向。`--studio` 拍日照，加 `--time dusk` 看暮色和灯光。`--studio solid` 看暗处构造。剖面和分层始终用普通 CPU。
 
 两个增强模式都需要 Numba 和原版 Java 1.21.1 客户端 JAR。**从旧版升级时，Studio 也需要这两项**，另需 ModernGL 5 和 OpenGL 3.3。用 `--client-jar` 或 `CLIENT_JAR` 指定本地文件。下载须明确授权，`--offline` 可禁止本次下载。核对报告中每张图的 `renderer`，确认实际出图方式。
 
@@ -94,4 +94,4 @@ $minecraft-architect Build a two-story riverside bookshop with a walkable roof t
 Check the stairs and export a Java 1.21.1 world ZIP, a .schem and an interior preview.
 ```
 
-You can also [download the sample buildings](#examples) without installing the skill. The previews are rendered from block data. For textured perspective views, use `--vanilla`. For daylight, dusk or a structural view, use `--studio day`, `--studio dusk` or `--studio solid`. Both modes need Numba and the original Java 1.21.1 client JAR. Studio also needs ModernGL 5 and OpenGL 3.3. Set `CLIENT_JAR` or use `--client-jar` to select a local file. Downloads require explicit opt-in. Use `--offline` to block downloads even after opting in. File checks and static route checks do not guarantee in-game behavior.
+You can also [download the sample buildings](#examples) without installing the skill. The previews are rendered from block data. For textured perspective views, use `--vanilla`. Use `--studio` for daylight, add `--time dusk` for evening light, or use `--studio solid` to inspect the structure. Both modes need Numba and the original Java 1.21.1 client JAR. Studio also needs ModernGL 5 and OpenGL 3.3. Set `CLIENT_JAR` or use `--client-jar` to select a local file. Downloads require explicit opt-in. Use `--offline` to block downloads even after opting in. File checks and static route checks do not guarantee in-game behavior.

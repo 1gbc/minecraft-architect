@@ -48,11 +48,21 @@ b.shot("detail", (20.5,4.15,28), (20.1,4.6,16), 91)
 | --- | --- | --- |
 | 快速检查轮廓、开口和配色 | 默认 CPU，支持 `b.colors` | 所有视角、剖面和分层 |
 | 原版材质、方块朝向和晴天平原的自然采光 | `--vanilla`，用 CPU 绘制 | 透视图 `cover,detail,cameras` |
-| 日照、投影、玻璃和水面倒影 | `--studio day` | 透视和正交 |
-| 暮色下的灯位、入口和室内层次 | `--studio dusk` | 透视和正交 |
+| 日照、投影、玻璃和水面倒影 | `--studio` | 透视和正交 |
+| 暮色下的灯位、入口和室内层次 | `--studio --time dusk` | 透视和正交 |
 | 暗处的梁柱、台阶和凹槽 | `--studio solid`，补光看结构，不据此判断采光 | 透视和正交 |
 
 Vanilla 和 Studio 二选一。Vanilla 的正交图、所有模式的 `cut` 和 `--layers` 都由普通 CPU 绘制。只登记了 `b.shot` 时，别忘了在 `--views` 中点名 `cover` 或 `detail`。默认的 `cameras` 只拍 `b.camera` 登记的机位。
+
+Vanilla 保留原版模型、贴图和光照传播，远处不裁掉或加雾。拍全景时仍需把建筑放进画幅，细节取决于分辨率。
+
+### 时间、太阳方向与曝光
+
+直接用 `--studio` 拍固定的上午日照（4400 刻）。同一机位可加 `--time` 比较一天里的采光，数字按 24000 刻循环，也可写 `day`（1000）、`noon`（6000）、`dusk`（11100）、`night`（13000）或 `midnight`（18000）。旧写法 `--studio day` 指默认日照，`--studio dusk` 指 11100 刻，另给 `--time` 时以后者为准。
+
+需要移动投影时加 `--sun-elevation`（高度角 −90° 至 90°）或 `--sun-azimuth`（方位角，北 −Z 为 0°，东 +X 为 90°）。可单独设置或与时间组合，例如 `--studio --time dusk --sun-azimuth 240`。未指定的角度跟随时间。太阳在地平线下时由对侧月光照明。
+
+只想调整成片明暗时，用 `--studio --exposure -0.5` 压低高光，或加正值提亮。默认 0 EV，范围 −24 至 +24，增加 1 EV 使曝光量翻倍。每张照片的暗部补偿按同一画面的 0 EV 测得，报告的 `views` 中记录手动值 `exposure` 和实际系数 `lift`。Solid 使用固定补光，和 Vanilla 一样不接受这些摄影参数。无灯的封闭空间可能接近黑色，检查结构请用 Solid。
 
 ### 依赖和本地资源
 
@@ -82,7 +92,7 @@ $build = "$S/scripts/build.py"
 $shop = "$S/scripts/examples/river_bookshop.py"
 python -B $build $shop --out work/vanilla --vanilla --views cover,cameras --offline --draft --strict
 python -B $build $shop --out work/solid --studio solid --views detail,iso,cut --offline --draft --strict
-python -B $build $shop --out work/dusk --studio dusk --views cover,detail --offline --formats world,schem,litematic --strict
+python -B $build $shop --out work/dusk --studio --time dusk --views cover,detail --offline --formats world,schem,litematic --strict
 ```
 
 普通 CPU 图默认宽 980，增强模式草稿宽 800、正式图宽 2560。`--width` 可设 240 至 3200，分层图另按方块数定尺寸。只有 Studio 接受 `--samples`，草稿默认 4，正式图 9，范围 1 至 256。优先用 4、9、16 等平方数。遇到设备上限先减小宽度或采样。
@@ -102,10 +112,15 @@ eye, target, fov, _ = b.shots["cover"]
 with Assets(find_client(offline=True)) as assets:
     scene = Scene.from_build(b, assets)
     scene.camera(eye, target, fov, size=(1280, 720)).save("vanilla.png")
-    with Studio(b, "day", 4, scene=scene) as studio:
-        for light in ("day", "dusk", "solid"):
-            studio.set_light(light)
-            studio.render(light + ".png", width=1280, aspect=16 / 9, eye=eye, target=target, fov=fov)
+    camera = dict(width=1280, aspect=16 / 9, eye=eye, target=target, fov=fov)
+    with Studio(b, samples=4, scene=scene) as studio:
+        for time in (4400, "dusk", "midnight"):
+            studio.set_light(time=time)
+            studio.render(f"{time}.png", **camera)
+        studio.set_light("solid")
+        studio.render("solid.png", **camera)
 ```
 
-只换机位时直接再拍。连续改稿时把两个 `with` 放在循环外，每次改动方块或调色板并检查后，用 `scene = Scene.from_build(b, assets)` 重建场景，再调用 `studio.set_scene(b, scene)`。保留原有的 `origin`、`ground` 等建场参数。不要用旧场景渲染改过的建筑。Studio 在创建它的线程上调用并关闭。
+只换机位时直接再拍。`Studio(..., exposure=0.5)` 和 `studio.set_light(time=9000, sun_elevation=25, sun_azimuth=215, exposure=0.5)` 都可指定曝光。每次独立设光，空参恢复默认。同一机位只换 EV 时可复用上次测光，换机位或时间后，非零 EV 会多画一遍中性画面。`render(tick=...)` 单独控制动画贴图和波纹。
+
+连续改稿时把两个 `with` 放在循环外，每次改动方块或调色板并检查后，用 `scene = Scene.from_build(b, assets)` 重建场景，再调用 `studio.set_scene(b, scene)`。保留原有的 `origin`、`ground` 等建场参数。不要用旧场景渲染改过的建筑。Studio 在创建它的线程上调用并关闭。

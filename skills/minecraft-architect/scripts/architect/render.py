@@ -15,13 +15,14 @@ def unit(v):
     return v / length
 
 
-def vectors(view):
+def vectors(view, dtype="f4"):
     front = unit(np.asarray(view, dtype=float))
     right = np.cross(front, [0.0, 1.0, 0.0])
     if np.linalg.norm(right) < 1e-6:
-        right = np.array([1.0, 0.0, 0.0])
+        # Project east onto the image plane, even for an almost vertical view.
+        right = np.array([1.0, 0.0, 0.0]) - front[0] * front
     right = unit(right)
-    return np.array([right, -np.cross(right, front), front]).astype("f4")
+    return np.array([right, -np.cross(right, front), front], dtype=dtype)
 
 
 def materials(b, *, overrides=True):

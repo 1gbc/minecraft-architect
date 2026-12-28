@@ -9,15 +9,19 @@ from pathlib import Path
 from threading import get_ident
 
 import numpy as np
+from numba import njit
 from PIL import Image
 
-from .preview import Scene
+from .daylight import lighting
+from .preview import Scene, irradiance
 from .preview.mesh import _SHADE, pack_instances
-from .preview.palette import FACE, LAYER, SHADE, SPRITE, WATER, animated
+from .preview.palette import BLEND, CUTOUT, FACE, LAYER, SHADE, SPRITE, WATER, animated
 from .render import PreviewError, ortho, vectors
 from .states import split
 
 REFRACTION_ROWS = 256  # Power of two, including both edges of the refraction footprint.
+# Core GL 3.3 dual-source factors, not named by ModernGL.
+SRC1_COLOR, ONE_MINUS_SRC1_ALPHA = 0x88F9, 0x88FB
 
 SCREEN = """#version 330
 out vec2 screen;
@@ -30,7 +34,7 @@ void main(){
 @lru_cache(maxsize=16)
 def shader(name):
     src = (Path(__file__).with_name("shaders") / name).read_text(encoding="utf8")
-    for part in ("lighting.glsl", "sprites.glsl", "water.glsl"):
+    for part in ("lighting.glsl", "contacts.glsl", "sprites.glsl", "water.glsl"):
         if f'#include "{part}"' in src:
             src = src.replace(f'#include "{part}"', shader(part))
     return src
@@ -75,6 +79,82 @@ def model_texture(scene, stride=1):
     return data
 
 
+def _contact_pairs(table, casts):
+    """Match opposite cutouts within a variant. Leave layered quads two-sided."""
+    mate = np.full(len(casts), -1, np.int32)
+    cut = casts & (table.info[:, LAYER] == CUTOUT)
+    for start, end in set(map(tuple, table.ranges)):
+        if not cut[start:end].any():
+            continue
+        faces = {}
+        for q in range(start, end):
+            corners = frozenset(map(tuple, table.vertices[q, :, :3]))
+            faces.setdefault(corners, []).append(q)
+        for corners, group in faces.items():
+            if len(corners) != 4 or len(group) != 2:
+                continue
+            a, b = group
+            if (
+                cut[a]
+                and cut[b]
+                and table.info[a, SPRITE] == table.info[b, SPRITE]
+                and table.normal[a].any()
+                and np.array_equal(table.normal[a], -table.normal[b])
+            ):
+                mate[a], mate[b] = b, a
+    return mate
+
+
+@njit(cache=True)
+def _contact_tiles(faces, origin, size, casts, mate, width):
+    """Offsets into visible dry quads, grouped by 4x4x4 tile, then by cell."""
+    w, h, d = (size[0] + 3) // 4, (size[1] + 3) // 4, (size[2] + 3) // 4
+    header = w * h * d + 1
+    rows = (header + len(faces) + width - 1) // width
+    data = np.zeros(rows * width, np.int32)
+    for fill in range(2):
+        if fill:
+            end = header
+            for i in range(header):
+                end += data[i]
+                data[i] = end
+        # Fill backwards from each end offset to preserve the dry mesh order.
+        for j in range(len(faces) - 1, -1, -1):
+            px, py, pz, q = faces[j]
+            if not casts[q]:
+                continue
+            x, y, z = px - origin[0], py - origin[1], pz - origin[2]
+            tile = x // 4 + w * (z // 4 + d * (y // 4))
+            if fill:
+                data[tile] -= 1
+                cell = (x & 3) + 4 * (z & 3) + 16 * (y & 3)
+                data[data[tile]] = (cell << 25) | q
+            else:
+                data[tile] += 1
+    # Mesh tiles visit cells in Y,Z,X order. A custom mesh tile boundary
+    # can split one contact tile into several runs, so sort those lists.
+    for tile in range(header - 1):
+        first, end = data[tile], data[tile + 1]
+        for j in range(first + 1, end):
+            if (data[j] >> 25) < (data[j - 1] >> 25):
+                data[first:end].sort()
+                break
+        # After neighbour culling, both sides must still exist in this cell.
+        # Bit 24 flags the pair without reducing the 24-bit model index.
+        for j in range(first, end):
+            other = mate[data[j] & 0xFFFFFF]
+            if other < 0:
+                continue
+            for k in range(j + 1, end):
+                if data[k] >> 25 != data[j] >> 25:
+                    break
+                if data[k] & 0xFFFFFF == other:
+                    data[j] |= 1 << 24
+                    data[k] |= 1 << 24
+                    break
+    return data.reshape(rows, width)
+
+
 def sprite_data(table):
     data = np.zeros((max(1, (len(table.atlas) + 1023) // 1024), 1024, 4), "u1")
     data.reshape(-1, 4)[: len(table.atlas)] = table.atlas
@@ -92,12 +172,14 @@ def flat_water(cells, water, top):
 
 
 class Studio:
-    """Render a Build with Java models. Keep all GL calls on the creating thread."""
+    """Render a Build on the creating thread. After render(), lift is the
+    actual neutral-view shadow lift, or None for structural views.
+    """
 
     def __init__(
         self,
         b,
-        light="day",
+        light="studio",
         samples=9,
         *,
         jar=None,
@@ -106,6 +188,10 @@ class Studio:
         scene=None,
         tile=0,
         reflections=True,
+        time=None,
+        sun_elevation=None,
+        sun_azimuth=None,
+        exposure=None,
     ):
         try:
             import moderngl as gl
@@ -115,8 +201,9 @@ class Studio:
             ) from exc
         if not isinstance(samples, int) or not 1 <= samples <= 256:
             raise ValueError("samples must be in 1..256")
-        if light not in ("day", "dusk", "solid"):
-            raise ValueError("Use day, dusk or solid")
+        sun = lighting(
+            light, time=time, sun_elevation=sun_elevation, sun_azimuth=sun_azimuth, exposure=exposure
+        )
         self.gl = gl
         if scene is None:
             scene = Scene.from_build(b, jar, origin=origin, ground=ground, tile=tile)
@@ -131,6 +218,8 @@ class Studio:
             raise PreviewError(f"Studio needs a standalone OpenGL 3.3 context: {exc}") from exc
         self.ctx = ctx
         ctx.gc_mode = "context_gc"
+        # Keep the strongest lamp code behind glass. Mirror masks write one over zero.
+        ctx.blend_equation = gl.FUNC_ADD, gl.MAX
         self._owner = get_ident()
         self.size = None
         self.reflections = reflections
@@ -138,7 +227,7 @@ class Studio:
         self.mirror = None
         self.bed = None
         self.unused_bed = 0
-        self.pick = self.copy = None
+        self.pick = self.copy = self.pyramid = None
         self.shadow = None
         self.samples = samples
         self.grid = next((samples // b0, b0) for b0 in range(isqrt(samples), 0, -1) if samples % b0 == 0)
@@ -155,12 +244,18 @@ class Studio:
             self.resolve = ctx.vertex_array(self.post, [])
             self.post["imageTex"].value = 3
             self.post["zTex"].value = 4
+            self.post["meterTex"].value = 9
+            self.meter = ctx.program(vertex_shader=SCREEN, fragment_shader=shader("meter.frag"))
+            self.meter["imageTex"].value = 3
+            self.meter["zTex"].value = 4
+            self.meter["shadowMap"].value = 2
+            self.measure = ctx.vertex_array(self.meter, [])
             self.blockers = ctx.sampler(
                 repeat_x=False, repeat_y=False, compare_func="", filter=(gl.NEAREST, gl.NEAREST)
             )
             self.index = ctx.buffer(np.array([0, 1, 2, 0, 2, 3], "u2"))
             with self._active():
-                self._bind(b, scene, light)
+                self._bind(b, scene, sun)
         except BaseException as exc:
             self.close()
             if isinstance(exc, gl.Error):
@@ -171,9 +266,9 @@ class Studio:
         """Bind a new Scene.from_build snapshot after an edit, retaining the GL pipeline."""
         with self._active():
             scene.check_build(b)
-            self._bind(b, scene, self.light)
+            self._bind(b, scene, self.sun)
 
-    def _bind(self, b, sc, light):
+    def _bind(self, b, sc, sun):
         ctx, gl = self.ctx, self.gl
         limit = ctx.info["GL_MAX_TEXTURE_SIZE"]
         # Pack horizontally as well as vertically. One quad per row can
@@ -182,9 +277,10 @@ class Studio:
         if len(sc.table.vertices) > stride * limit or len(sc.table.atlas) > 1024 * limit:
             raise PreviewError(f"Model or sprite atlas exceeds the GPU texture limit {limit}")
         self.b, self.scene = b, sc
+        self._meter_key = self.lift = None
         self.phase = 0
-        self.shadow_light = None
-        if light == "solid":
+        self.shadow_light = self.contact_grid = None
+        if sun is None:
             # A retained shadow can only be used for the scene that cast it.
             self.shadow_target = self.shadow = None
         self.planes = {}
@@ -202,10 +298,13 @@ class Studio:
             prog["sprites"].value = 1
             prog["origin"].value = sc.origin
         self.depth["center"].value = tuple(self.dims * 0.5)
+        self.meter["center"].value = tuple(self.dims * 0.5)
         for prog in (self.main, self.sky):
             prog["shadowMap"].value = 2
             prog["blockerMap"].value = 6
+            prog["contactGrid"].value = 10
             prog["center"].value = tuple(self.dims * 0.5)
+        self.sky["models"].value = 0
         self.sky["sprites"].value = 1
         self.sky["surface"].value = (
             float(self.dims[0]),
@@ -219,8 +318,13 @@ class Studio:
             ground_sprite = tuple(sc.table.sprites[sc.table.info[top, SPRITE]])
             self.sky["groundTint"].value = tuple(m[top, 5, :3])
         self.sky["ground"].value = ground_sprite
+        # Only rigid quads have static corners. Displaced fluids stay in the depth pass.
+        layer, fluid, transmission = m[: len(sc.table.vertices), 7, 1:].T
+        self.contact_casters = (fluid == 0) & (
+            (transmission == 2) | ((transmission == 1) & (layer != BLEND))
+        )
         self._geometry(m[: len(sc.table.vertices)])
-        self._set_light(light)
+        self._set_light(sun)
         ctx.gc()
 
     @contextmanager
@@ -255,6 +359,12 @@ class Studio:
         self.glass = self.probe = self.layers = self.centers = self.normals = self.water_top = None
         ctx.gc()
         self.water_count = 0
+        # Sprite colours can change every tick. Only a changing alpha test
+        # invalidates the cached silhouette (e.g. a campfire, not still water).
+        self.animated_shadow = any(
+            np.any((a.frames[1:, :, :, 3] >= 128) != (a.frames[:1, :, :, 3] >= 128))
+            for a in sc.animations.values()
+        )
         # The native cutout layer correctly leaves clear glass empty. Only Studio needs
         # transparent fragments there for a continuous reflection across the pane.
         clear = (model[:, 7, 3] == 0) & (model[:, 7, 1] < 2)
@@ -277,11 +387,12 @@ class Studio:
                 liquid[: len(opaque)][lava] = water[opaque[lava] - first]
                 heights = [(ctx.buffer(liquid), "4f /i", "fluid")]
                 water = water[kind > 0]
+        levels = irradiance.fields(self.b, sc)
         self.count = len(opaque)
         self.casters = self.count + len(tinted)
         if self.casters:
             ids = np.r_[opaque, tinted] if len(tinted) else opaque
-            raw = pack_instances(sc.faces, sc.levels.reshape(-1, 12).view("i4"), ids)
+            raw = pack_instances(sc.faces, levels.reshape(-1, 12).view("i4"), ids)
             cells = ctx.buffer(raw)
             self.cast = vao(self.depth, [(cells, "4i 12x /i", "cell"), *heights])
         if self.count:
@@ -296,7 +407,7 @@ class Studio:
                 len(blend), dtype=[("cell", "i4", 4), ("light", "u1", 12), ("fluid", "f4", 4)]
             )
             a["cell"] = sc.faces[blend]
-            a["light"] = sc.levels[blend].reshape(-1, 12)
+            a["light"] = levels[blend].reshape(-1, 12)
             a["fluid"] = 1
             self.water_count = len(water)
             if len(water):
@@ -351,7 +462,7 @@ class Studio:
             & (np.abs(y) * scale[1] < zlim + 1 + scale[1])
         )
         ids = np.flatnonzero(keep)
-        if not self.sheet or self.light == "solid":
+        if not self.sheet or self.sun is None:
             distance = z if span else np.einsum("ij,ij->j", rel, rel)
             ids = ids[np.argsort(-distance[ids], kind="stable")]
         layers = self.layers[ids]
@@ -359,52 +470,80 @@ class Studio:
             self.glass.write(layers)
         return layers
 
-    def set_light(self, light):
-        """Solid bypasses sunlight. Keep the last real shadow for inexpensive A/B switches."""
+    def set_light(
+        self, light="studio", *, time=None, sun_elevation=None, sun_azimuth=None, exposure=None
+    ):
+        """Select a complete shot. Omitted angles follow the orbit, never the previous view."""
         if self.ctx is None:
             raise RuntimeError("Studio is closed")
-        if light == self.light:
-            return
-        if light not in ("day", "dusk", "solid"):
-            raise ValueError("Use day, dusk or solid")
+        sun = lighting(
+            light, time=time, sun_elevation=sun_elevation, sun_azimuth=sun_azimuth, exposure=exposure
+        )
         with self._active():
-            self._set_light(light)
+            if self.sun != sun:
+                self._set_light(sun)
 
-    def _set_light(self, light):
-        if light == "solid":
-            # Release before drawing into the main targets. Waiting until the
-            # blend pass can keep an extra full-size attachment resident.
+    def _set_light(self, sun):
+        self.sun = sun
+        self.light = "solid" if sun is None else "studio"
+        if sun is None:
             self._drop_bed()
             self._drop_mirror()
         for prog in (self.main, self.sky):
-            prog["structural"].value = light == "solid"
-        self.post["strength"].value = 1.0 if light == "solid" else 0.56
-        if light == "solid" or light == self.shadow_light:
-            self.light = light
-            return
+            prog["structural"].value = sun is None
+            if sun is not None:
+                prog["solar"].value = sun.direction
+                prog["clockPhase"].value = sun.clock
+        self.post["structural"].value = sun is None
+        if sun is not None:
+            self.meter["solar"].value = sun.direction
+
+    def _shadow(self):
+        # The sky and moon share one shadow map. Update only after the cutout
+        # sprites for this frame have been bound, also when reusing a context.
         ctx, gl = self.ctx, self.gl
-        sun = np.array([-0.67, 1.0, 0.79] if light == "day" else [-0.89, 0.29, 0.60])
-        sun /= np.linalg.norm(sun)
+        sun = np.array(self.sun.direction)
+        if sun[1] < 0:
+            sun = -sun
+        key = tuple(sun), self.phase if self.animated_shadow else 0
+        if key == self.shadow_light:
+            return
+        if self.contact_grid is None:
+            limit = ctx.info["GL_MAX_TEXTURE_SIZE"]
+            sc = self.scene
+            header = np.prod((self.dims + 3) // 4) + 1
+            # Power-of-two rows keep repeated lookups division-free.
+            shift = limit.bit_length() - 1
+            # Both endpoints of the binary search must fit in one signed sum.
+            capacity = min(limit << shift, 1 << 30)
+            if header + len(sc.faces) > capacity or len(sc.table.vertices) > 1 << 24:
+                raise PreviewError("Studio contact geometry exceeds the GPU texture limit")
+            mate = _contact_pairs(sc.table, self.contact_casters)
+            data = _contact_tiles(sc.faces, sc.origin, sc.size, self.contact_casters, mate, 1 << shift)
+            for prog in (self.main, self.sky):
+                prog["contactShift"].value = shift
+            self.contact_grid = ctx.texture(data.shape[::-1], 1, data, dtype="i4")
+            self.contact_grid.filter = (gl.NEAREST, gl.NEAREST)
+            self.contact_grid.use(10)
         # Align one shadow-map axis with the projected long edge. A kilometre-long
         # wall should not force both texture dimensions to scale with its length.
         axis = np.eye(3)[np.argmax(self.dims)]
         short = np.cross(-sun, axis)
+        if np.linalg.norm(short) < 1e-6:
+            short = np.cross(-sun, np.eye(3)[np.argmin(np.abs(sun))])
         short /= np.linalg.norm(short)
         basis = np.array([np.cross(short, -sun), short, -sun])
         span = np.abs(basis) @ self.dims + 2.0
-        # Close-up doors and bars benefit from sub-block resolution. Bound the cost
-        # of a distant industrial roof without truncating the depth of the light ray.
-        pitch = min(32, max(8, 2048 / max(span[:2])))
-        pitch = min(pitch, 4096 / np.sqrt(span[0] * span[1]))
+        # Use one allocation throughout the orbit. The short axis is always
+        # perpendicular to the longest edge, even for a kilometre-wide wall.
+        extent = np.array([np.linalg.norm(self.dims), np.linalg.norm(self.dims * (1 - axis))]) + 2
+        pitch = min(32, max(8, 2048 / extent[0]), 4096 / np.sqrt(extent.prod()))
         limit = min(16384, ctx.info["GL_MAX_TEXTURE_SIZE"], *ctx.info["GL_MAX_VIEWPORT_DIMS"])
-        dims = tuple(int(np.clip(np.floor(v * pitch / 16) * 16, 128, limit)) for v in span[:2])
-        for prog in (self.main, self.sky):
-            prog["sun"].value = tuple(sun)
-            prog["dusk"].value = float(light == "dusk")
-        for prog in (self.main, self.depth, self.sky):
+        dims = tuple(int(np.clip(np.floor(v * pitch / 16) * 16, 128, limit)) for v in extent)
+        for prog in (self.main, self.depth, self.sky, self.meter):
             matrix(prog, "sunProjection", 2 * basis / span[:, None])
         for prog in (self.main, self.sky):
-            prog["texelWidth"].value = float(max(span[:2] / dims))
+            prog["shadowScale"].value = tuple(1.0 / span[:2])
             prog["sunDepth"].value = float(span[2])
         if self.shadow is None or self.shadow.size != dims:
             self.shadow = ctx.depth_texture(dims)
@@ -421,7 +560,7 @@ class Studio:
         self.shadow.use(2)
         self.shadow.use(6)
         self.blockers.use(6)
-        self.light = self.shadow_light = light
+        self.shadow_light = key
 
     def _drop_bed(self):
         if self.bed is not None:
@@ -446,8 +585,11 @@ class Studio:
         # Keep the conservative admission budget (including a full refraction
         # copy) even when the sliding window needs less. GL 3.3 has no free-VRAM query.
         pixels = aw * ah
-        peak = pixels * (16 if self.water_count and self.light != "solid" else 8)
+        peak = pixels * (16 if self.water_count and self.sun is not None else 8)
         peak += w * h * 10
+        # RGBA16F metering pyramid, including its mip levels.
+        if self.sun is not None:
+            peak += min(768, (w + 3) // 4) * min(768, (h + 3) // 4) * 12
         if (
             min(aw, ah) < 1
             or max(aw, ah) > limit
@@ -504,13 +646,44 @@ class Studio:
         self.final.viewport = (0, 0, w, h)
         self.post["frame"].value = self.frame
 
+    def _measure(self):
+        """A quarter-size highlight and brightness pyramid, bounded even on large stills."""
+        ctx = self.ctx
+        size = tuple(min(768, (v + 3) // 4) for v in self.size)
+        if self.pyramid is None or self.pyramid.size != size:
+            self.meter["grid"].value = size
+            self.pyramid = ctx.texture(size, 4, dtype="f2")
+            self.pyramid.repeat_x = self.pyramid.repeat_y = False
+            self.meter_target = ctx.framebuffer([self.pyramid])
+            ctx.gc()
+        self.meter_target.use()
+        self.meter["frame"].value = self.frame
+        self.measure.render(vertices=3)
+        self.pyramid.build_mipmaps()
+        self.pyramid.use(9)
+
+    def _read_lift(self):
+        # Drivers can overweight the centre of odd mip levels. Keep at least
+        # 128 samples on the shorter side, or the full grid for small images.
+        level = max(0, min(self.pyramid.size).bit_length() - 8)
+        readings = np.frombuffer(self.pyramid.read(level=level), "f2")
+        mean = float(readings[3::4].mean(dtype=np.float32))
+        x = max(0.0, min(1.0, (mean - 0.09) / 0.32))
+        return float(np.float32(0.57 * (1.0 - x * x * (3.0 - 2.0 * x))))
+
     def _camera(self, eye, view, scale, span, mirrored=False):
+        self.sky["mirrored"].value = mirrored
         far = float(np.linalg.norm(eye) + np.linalg.norm(self.dims) + 10.0)
-        for prog in (self.main, self.sky):
+        for prog in (self.main, self.sky, self.meter):
             matrix(prog, "view", view)
             prog["eye"].value = tuple(eye)
             prog["scale"].value = scale
             prog["span"].value = span
+        # Keep perspective precision when the entire building is kilometres away.
+        # Leave headroom for block models extending beyond their own cells.
+        front = (self.dims * 0.5 - eye) @ view[2] - self.dims @ np.abs(view[2]) * 0.5
+        self.near = max(0.05, float(front) - 2)
+        self.main["nearZ"].value = self.near
         self.main["farZ"].value = far
         self.ctx.front_face = "cw" if mirrored else "ccw"
         return far
@@ -527,7 +700,7 @@ class Studio:
 
     def _water_visible(self, layers, eye, view, scale, span, far):
         """Test sub-grid water at full resolution before allocating the refraction copy."""
-        if not self.water_count or not len(layers) or self.light == "solid":
+        if not self.water_count or not len(layers) or self.sun is None:
             return False
         if "water" in self.planes:
             return True
@@ -576,7 +749,6 @@ class Studio:
         self.bed_depth.use(8)
         self.color.use(3)
         self.z.use(4)
-        ctx.blend_func = gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ZERO
         # water.glsl limits the offset to 0.0025 of the height. Keep the
         # neighbouring rows and bilinear taps alive across both strip edges.
         margin = (h + 399) // 400 + 2 if rows < h else 0
@@ -585,6 +757,9 @@ class Studio:
         for start in range(0, h, step):
             end = min(h, start + step)
             stop = min(h, end + margin)
+            # The copy has two draw buffers. Dual-source blending is only
+            # guaranteed for a single target, even when GL_BLEND is disabled.
+            ctx.blend_func = gl.ONE, gl.ZERO
             self.bed.use()
             ctx.enable_only(0)
             while copied < stop:
@@ -595,16 +770,15 @@ class Studio:
                 self.snapshot.render(vertices=3)
                 copied += count
             self.target.use()
-            ctx.enable_only(gl.DEPTH_TEST | gl.CULL_FACE | gl.BLEND)
             self.target.scissor = (0, start, w, end - start)
-            self.transparent.render(instances=len(layers))
+            self._blend(layers)
         self.target.scissor = None
 
     def _blend(self, layers):
         if len(layers):
             ctx, gl = self.ctx, self.gl
             ctx.enable_only(gl.DEPTH_TEST | gl.CULL_FACE | gl.BLEND)
-            ctx.blend_func = gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ZERO
+            ctx.blend_func = SRC1_COLOR, ONE_MINUS_SRC1_ALPHA
             self.transparent.render(instances=len(layers))
 
     def _pick_camera(self, eye, view, scale, span, far):
@@ -612,6 +786,7 @@ class Studio:
         self.pick["eye"].value = tuple(eye)
         self.pick["scale"].value = scale
         self.pick["span"].value = span
+        self.pick["nearZ"].value = self.near
         self.pick["farZ"].value = far
         self.pick["frame"].value = self.frame
 
@@ -634,6 +809,8 @@ class Studio:
             # About 0.5% water or 9% glass in the 80x45 coverage grid.
             if key in planes or counts[i] < (18 if face == 3 else 324):
                 continue
+            if key == "glass":
+                self.main["glassCoverage"].value = float(counts[i]) / counts.sum()
             normal = [0, 0, 0]
             sign = 1 if face % 2 else -1
             normal[(face - 1) // 2] = sign
@@ -746,6 +923,8 @@ class Studio:
             table = animated(self.scene.table, self.scene.animations, tick)
             self.sprites.write(sprite_data(table))
             self.phase = tick
+        if self.sun is not None:
+            self._shadow()
         eye = np.asarray(eye) + 0.5
         front = basis.copy()
         front[1] *= -1
@@ -755,8 +934,48 @@ class Studio:
         matrix(self.post, "view", front)
         self.post["scale"].value = scale
         self.post["span"].value = span
+        self.meter["nearZ"].value = self.near
+        self.meter["farZ"].value = far
+        self.post["nearZ"].value = self.near
         self.post["farZ"].value = far
+        view = eye, front, scale, span, far, tick
+        sun = self.sun
+        if sun is None:
+            self._meter_key = self.lift = None
+            self._picture(*view, 1.0)
+        else:
+            # Meter the neutral view, including mirrors and glass. RGBA8 clipping
+            # cannot be undone. Reuse only the scalar for an identical bracket.
+            key = (
+                tuple(eye),
+                front.tobytes(),
+                scale,
+                span,
+                self.size,
+                tick,
+                self.reflections,
+                sun.time,
+                sun.elevation,
+                sun.azimuth,
+            )
+            if not sun.exposure or key != self._meter_key:
+                self._picture(*view, 1.0)
+                self.lift = self._read_lift()
+                self._meter_key = key
+            self.post["lift"].value = self.lift
+            if sun.exposure:
+                self._picture(*view, 2.0 ** (sun.exposure * 0.5))
+        self.final.use()
+        self.resolve.render(vertices=3)
+        self.final.read_into(self.pixels, viewport=self.final.viewport, components=3, alignment=1)
+        image = Image.new("RGB", (width, h), None)
+        image.frombytes(self.pixels, "raw", "RGB", 0, -1)
+        return image
+
+    def _picture(self, eye, front, scale, span, far, tick, gain):
         ctx = self.ctx
+        for program in (self.main, self.sky, self.meter):
+            program["gain"].value = gain
         self.planes = {}
         self.main["waterPlane"].value = self.main["glassPlane"].value = (0, 0, 0, 0)
         self.main["frame"].value = self.frame
@@ -764,7 +983,7 @@ class Studio:
         self._base(self.target)
         if self.transparent is not None:
             layers = self._upload_layers(eye, front, scale, span)
-            if len(layers) and self.reflections and self.light != "solid":
+            if len(layers) and self.reflections and self.sun is not None:
                 self.planes = self._choose_planes(layers, eye, front, scale, span, far)
                 if self.planes:
                     self._reflection(eye, front, scale, span, layers)
@@ -778,14 +997,10 @@ class Studio:
                         self._drop_bed()
                 self._blend(layers)
         ctx.enable_only(0)
-        self.final.use()
         self.color.use(3)
         self.z.use(4)
-        self.resolve.render(vertices=3)
-        self.final.read_into(self.pixels, viewport=self.final.viewport, components=3, alignment=1)
-        image = Image.new("RGB", (width, h), None)
-        image.frombytes(self.pixels, "raw", "RGB", 0, -1)
-        return image
+        if self.sun is not None:
+            self._measure()
 
     def close(self):
         """Release the context and large CPU snapshots even if the caller keeps this handle."""

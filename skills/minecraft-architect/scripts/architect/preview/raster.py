@@ -36,20 +36,14 @@ def _sample(atlas, w, h, base, u, v, footprint, mip):
     )
 
 
-@njit(cache=True)
-def _smoothstep(x):
-    x = min(1.0, max(0.0, x))
-    return x * x * (3 - 2 * x)
-
-
 @njit(cache=True, parallel={"numpy": False, "fusion": False})
 def background(
-    width, height, eye, basis, focal, sky, fog, distance, bounds, surface, floor_id, table, lut, mips
+    width, height, eye, basis, focal, sky, horizon, bounds, surface, floor_id, table, lut, mips
 ):
     """Plain sky disc and optional superflat top outside the supplied volume."""
     color = np.empty((height, width, 3), "u1")
-    depth = np.empty((height, width), "f4")
-    fade = min(64.0, max(4.0, distance * 0.1))
+    # Preserve the separation of nearby faces even when the eye is very far away.
+    depth = np.empty((height, width), "f8")
     for y in prange(height):
         for x in range(width):
             depth[y, x] = 0
@@ -58,15 +52,14 @@ def background(
             v = basis[2, 1] + dx * basis[0, 1] + dy * basis[1, 1]
             w = basis[2, 2] + dx * basis[0, 2] + dy * basis[1, 2]
             f = 1.0
-            if v > 1e-7:
-                d = (
-                    16
-                    + (1 - 16 / 512) * 16 * (max(abs(u), abs(w)) + 0.41421356 * min(abs(u), abs(w))) / v
-                )
-                f = _smoothstep(d / distance)
+            if v > 0:
+                # The octagonal sky gradient depends only on the ray direction.
+                radius = max(abs(u), abs(w)) + 0.41421356 * min(abs(u), abs(w))
+                f = min(1.0, 1 / 16 + 31 / 512 * radius / v)
+                f = f * f * (3 - 2 * f)
             for c in range(3):
-                color[y, x, c] = int(sky[c] * (1 - f) + fog[c] * f + 0.5)
-            if not floor_id or v >= -1e-7:
+                color[y, x, c] = int(sky[c] * (1 - f) + horizon[c] * f + 0.5)
+            if not floor_id or v >= 0:
                 continue
             t = (surface - eye[1]) / v
             if t < _NEAR:
@@ -74,10 +67,7 @@ def background(
             px, pz = eye[0] + u * t, eye[2] + w * t
             if bounds[0] <= px < bounds[2] and bounds[1] <= pz < bounds[3]:
                 continue
-            dist = max(sqrt(u * u + w * w), abs(v)) * t
             depth[y, x] = 1 / t
-            if dist >= distance:
-                continue
             # Up face, with Java block-position variants. The floor is never drawn inside a cut.
             bx, bz = floor(px), floor(pz)
             start, count = table.variants[floor_id]
@@ -94,10 +84,9 @@ def background(
             footprint = (t / focal / v) ** 2 * table.sprites[tex, 0] * table.sprites[tex, 1]
             tw, th, count, base = table.sprites[tex]
             rgba = _sample(table.atlas, tw, th, base, s, r, footprint, min(count, mips))
-            f = _smoothstep((dist - distance + fade) / fade)
             for c in range(3):
                 val = rgba[c] * lut[240, 0, c] * table.tint[q, c] / 255
-                color[y, x, c] = int(val * (1 - f) + fog[c] * f + 0.5)
+                color[y, x, c] = int(val + 0.5)
     return color, depth
 
 
@@ -107,13 +96,14 @@ def _grad(a, b, c, x, y):
 
 
 @njit(cache=True)
-def _triangle(out, depth, a, b, c, atlas, sprites, tex, layer, mips, fog, distance, fade):
-    """Interpolate UV, vertex RGB and fog distance in perspective. One depth per sample."""
+def _triangle(out, depth, a, b, c, atlas, sprites, tex, layer, mips):
+    """Interpolate UV and vertex RGB in perspective. One depth per sample."""
     h, w = depth.shape
     dx1, dy1 = b[0] - a[0], b[1] - a[1]
     dx2, dy2 = c[0] - a[0], c[1] - a[1]
     det = dx1 * dy2 - dx2 * dy1
-    if det >= -1e-9:
+    # A subpixel face can still cover a sample at arbitrarily long range.
+    if det >= 0:
         return
     x0, x1 = max(0, ceil(min(a[0], b[0], c[0]) - 0.5)), min(w, floor(max(a[0], b[0], c[0]) - 0.5) + 1)
     y0, y1 = max(0, ceil(min(a[1], b[1], c[1]) - 0.5)), min(h, floor(max(a[1], b[1], c[1]) - 0.5) + 1)
@@ -155,15 +145,11 @@ def _triangle(out, depth, a, b, c, atlas, sprites, tex, layer, mips, fog, distan
             rgba = _sample(atlas, tw, th, base, u, v, rho, mip)
             if rgba[3] < (25.5 if layer == CUTOUT else 127.5) and layer != BLEND:
                 continue
-            dist = (i * a[8] + j * b[8] + k * c[8]) * z
-            fogmix = _smoothstep((dist - distance + fade) / fade) if dist > distance - fade else 0.0
             alpha = rgba[3] / 255 if layer == BLEND else 1.0
             for ch in range(3):
                 s = ch + 5
                 tint = (i * a[s] + j * b[s] + k * c[s]) * z
                 color = rgba[ch] * tint
-                if fogmix:
-                    color = color * (1 - fogmix) + fog[ch] * fogmix
                 if layer == BLEND:
                     color = color * alpha + out[y, x, ch] * (1 - alpha)
                 out[y, x, ch] = int(min(255.0, max(0.0, color)) + 0.5)
@@ -178,11 +164,11 @@ def _clip(src, dest):
         a, b = src[j - 1], src[j]
         if (a[2] >= _NEAR) != (b[2] >= _NEAR):
             ratio = (_NEAR - a[2]) / (b[2] - a[2])
-            for k in range(9):
+            for k in range(8):
                 dest[count, k] = a[k] + ratio * (b[k] - a[k])
             count += 1
         if b[2] >= _NEAR:
-            for k in range(9):
+            for k in range(8):
                 dest[count, k] = b[k]
             count += 1
     return count
@@ -266,12 +252,9 @@ def _bands(h, w, step, eye, basis, focal, faces, table, order):
 
 
 @njit(cache=True)
-def _strip(
-    out, depth, cy, eye, basis, focal, fog, distance, faces, lights, water, table, lut, order, mips
-):
+def _strip(out, depth, cy, eye, basis, focal, faces, lights, water, table, lut, order, mips):
     w = depth.shape[1]
-    src, clipped = np.empty((4, 9)), np.empty((6, 9))
-    fade = min(64.0, max(4.0, distance * 0.1))
+    src, clipped = np.empty((4, 8)), np.empty((6, 8))
     for n in order:
         x, y, z = faces[n, 0] - eye[0], faces[n, 1] - eye[1], faces[n, 2] - eye[2]
         q = faces[n, 3]
@@ -290,7 +273,6 @@ def _strip(
                 src[j, k] = basis[k, 0] * a + basis[k, 1] * b + basis[k, 2] * c
                 shade = int(lights[n, j, 2] * table.tint[q, k] / 255)
                 src[j, 5 + k] = shade / 255 * lut[lights[n, j, 0], lights[n, j, 1], k]
-            src[j, 8] = max(sqrt(a * a + c * c), abs(b))
             near |= src[j, 2] < _NEAR
         points, count = src, 4
         if near:
@@ -301,7 +283,7 @@ def _strip(
             points[j, 0] = points[j, 0] * focal * inv + w / 2
             points[j, 1] = points[j, 1] * focal * inv + cy
             points[j, 2] = inv
-            for k in range(3, 9):
+            for k in range(3, 8):
                 points[j, k] *= inv
         for j in range(1, count - 1):
             _triangle(
@@ -315,22 +297,19 @@ def _strip(
                 meta[SPRITE],
                 meta[LAYER],
                 mips,
-                fog,
-                distance,
-                fade,
             )
 
 
-def draw(out, depth, eye, basis, focal, fog, distance, faces, lights, water, table, lut, order, mips):
+def draw(out, depth, eye, basis, focal, faces, lights, water, table, lut, order, mips):
     h, w = depth.shape
     step = max(16, (h + 31) // 32)
     items, ends = _bands(h, w, step, eye, basis, focal, faces, table, order)
     bands = step, items, ends
-    _draw(out, depth, eye, basis, focal, fog, distance, faces, lights, water, table, lut, bands, mips)
+    _draw(out, depth, eye, basis, focal, faces, lights, water, table, lut, bands, mips)
 
 
 @njit(cache=True, parallel={"numpy": False, "fusion": False})
-def _draw(out, depth, eye, basis, focal, fog, distance, faces, lights, water, table, lut, bands, mips):
+def _draw(out, depth, eye, basis, focal, faces, lights, water, table, lut, bands, mips):
     h = depth.shape[0]
     step, items, ends = bands
     # Interleave top and bottom halves so a dense horizon is shared.
@@ -345,8 +324,6 @@ def _draw(out, depth, eye, basis, focal, fog, distance, faces, lights, water, ta
             eye,
             basis,
             focal,
-            fog,
-            distance,
             faces,
             lights,
             water,

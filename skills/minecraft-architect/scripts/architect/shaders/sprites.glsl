@@ -9,9 +9,13 @@ vec4 texelAt(ivec4 tile,vec2 uv,int mip){
     return texelFetch(sprites,ivec2(at&1023,at>>10),0);
 }
 
-vec4 sampleTile(ivec4 tile,vec2 uv,vec2 unwrapped){
+// Evaluate derivatives before clipping or branching on the world boundary.
+float footprint(ivec4 tile,vec2 unwrapped){
     vec2 dx=dFdx(unwrapped)*vec2(tile.xy),dy=dFdy(unwrapped)*vec2(tile.xy);
-    float area=max(dot(dx,dx),dot(dy,dy));
+    return max(dot(dx,dx),dot(dy,dy));
+}
+
+vec4 sampleTile(ivec4 tile,vec2 uv,float area){
     if(area<=1. || tile.z==0) return texelAt(tile,uv,0);
     float lod=min(.5*log2(area),float(tile.z));
     int mip=int(lod);
