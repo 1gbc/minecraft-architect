@@ -231,9 +231,10 @@ def main():
         nargs="?",
         const="studio",
         choices=("studio", "solid", "day", "dusk"),
-        metavar="solid",
-        help="Photographic lighting or fixed structural fill. Needs Numba, ModernGL 5, OpenGL 3.3 "
-        "and the Java 1.21.1 client. Cuts and layers use the basic CPU preview.",
+        metavar="solid|day|dusk",
+        help="Photograph at 4400 ticks by default. Use solid for structural fill. Legacy day "
+        "and dusk select 4400 and 11100 ticks. Needs Numba, ModernGL 5, OpenGL 3.3 and the "
+        "Java 1.21.1 client. Cuts and layers use the basic CPU preview.",
     )
     preview.add_argument(
         "--vanilla",
@@ -241,7 +242,9 @@ def main():
         help="CPU perspective views (cover, detail, cameras) using Numba and the Java 1.21.1 client",
     )
     parser.add_argument(
-        "--time", help="Studio world ticks (wraps at 24000) or day, noon, dusk, night, midnight"
+        "--time",
+        help="Override Studio time with ticks (wrap at 24000) or day (1000), noon, dusk, night, "
+        "midnight. Time, sun angles and exposure apply to photographs only.",
     )
     parser.add_argument("--sun-elevation", type=float, help="Solar altitude in degrees (-90 to 90)")
     parser.add_argument("--sun-azimuth", type=float, help="Degrees clockwise from north towards east")

@@ -99,6 +99,8 @@ python -B $build $shop --out work/dusk --studio --time dusk --views cover,detail
 
 缺资源、依赖或图形条件不足时，命令行会警告并回退普通 CPU。`--strict` 会拦截带警告的交付。看报告的 `views[].renderer` 确认每张图实际用了 `cpu`、`vanilla` 还是 `studio`。个别状态的近似项列在 `preview_approximations`，不会单独触发整图回退或阻止导出。告示牌无文字，旗帜保留底色，容器默认关闭。复杂透明交叠、液体边缘、反射和动态效果与实机可能不同。
 
+对能配对的双面镂空薄片，Studio 只用朝光面计算接触阴影。离开接触范围后，主阴影图仍叠加两面的投影，细孔可能偏暗。连续移动太阳时，阴影边缘偶有点状跳变。
+
 ### 在 Python 里复用场景
 
 让技能的 `scripts` 位于导入路径。下面的 `b` 是已用 `audit` 检查并登记了封面的 `Build`。`Scene.camera` 和 `Studio.render` 与 `b.shot` 一样使用局部方块中心和水平视场角。`Scene.render` 使用绝对世界坐标。
@@ -121,6 +123,8 @@ with Assets(find_client(offline=True)) as assets:
         studio.render("solid.png", **camera)
 ```
 
-只换机位时直接再拍。`Studio(..., exposure=0.5)` 和 `studio.set_light(time=9000, sun_elevation=25, sun_azimuth=215, exposure=0.5)` 都可指定曝光。每次独立设光，空参恢复默认。同一机位只换 EV 时可复用上次测光，换机位或时间后，非零 EV 会多画一遍中性画面。`render(tick=...)` 单独控制动画贴图和波纹。
+只换机位时直接再拍。`Studio(..., exposure=0.5)` 和 `studio.set_light(time=9000, sun_elevation=25, sun_azimuth=215, exposure=0.5)` 都可指定曝光。每次设光都独立，`studio.set_light()` 恢复默认。旧调用 `studio.set_light("day")` 取 4400 刻，`studio.set_light(time="day")` 取 1000 刻。
+
+同一机位只换 EV 时可复用上次测光，换机位或时间后，非零 EV 会多画一遍中性画面。`render(tick=...)` 单独控制动画贴图和波纹。
 
 连续改稿时把两个 `with` 放在循环外，每次改动方块或调色板并检查后，用 `scene = Scene.from_build(b, assets)` 重建场景，再调用 `studio.set_scene(b, scene)`。保留原有的 `origin`、`ground` 等建场参数。不要用旧场景渲染改过的建筑。Studio 在创建它的线程上调用并关闭。
