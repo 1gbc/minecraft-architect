@@ -626,6 +626,31 @@ class SceneTests(unittest.TestCase):
                 self.assertGreater(centres[holes].min(), 0.9 * centres[holes].max())
 
     @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_cutout_left_after_culling_casts_both_ways(self):
+        import numpy as np
+
+        b = self.b = self.Build((300, 8, 12))
+        b.box((0, 0, 0), (299, 0, 11), "white_concrete")
+        b.put((150, 1, 6), "ladder[facing=east]")
+        scene = self.Scene.from_build(b, self.assets)
+        # Simulate neighbour culling. The model still has two sides, the mesh only one.
+        drop, _ = np.flatnonzero(scene.faces[:, 1] == 1)
+        scene.faces = np.delete(scene.faces, drop, axis=0)
+        scene.levels = np.delete(scene.levels, drop, axis=0)
+        scene.opaque = np.arange(len(scene.faces), dtype="i4")
+
+        # Centre one block on the ladder plane. At 45 degrees, half a texel
+        # either side of its foot sees the bottom row of the cutout.
+        rails = self.assets.texture("block/ladder")[-1, :, 3] >= 128
+        camera = dict(width=256, aspect=1, eye=(149.55, 5.5, 6), target=(149.55, 0.5, 6), fov=11.421)
+        with self.studio(scene, samples=1) as gpu:
+            for azimuth, column in ((90, 120), (270, 136)):
+                with self.subTest(azimuth=azimuth):
+                    gpu.set_light(sun_elevation=45, sun_azimuth=azimuth)
+                    line = np.asarray(gpu.render(**camera))[8::16, column].mean(axis=1)
+                    self.assertGreater(line[~rails].min() - line[rails].max(), 30)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
     def test_contact_shadows_follow_straight_edges(self):
         import numpy as np
 
