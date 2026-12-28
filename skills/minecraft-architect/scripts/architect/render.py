@@ -24,11 +24,10 @@ def vectors(view):
     return np.array([right, -np.cross(right, front), front]).astype("f4")
 
 
-def materials(b, *, overrides=True):
-    colors = b.colors if overrides else {}
-    rgb, alpha, glow = zip(*(tint(key, colors) for key in b.palette), strict=True)
+def materials(b):
+    rgb, alpha, glow = zip(*(tint(key, b.colors) for key in b.palette))
     shapes = [bounds(key) for key in b.palette]
-    opaque = np.array([a == 255 and c == [CUBE] for a, c in zip(alpha, shapes, strict=True)])
+    opaque = np.array([a == 255 and c == [CUBE] for a, c in zip(alpha, shapes)])
     books = np.array([split(s)[0] == "bookshelf" for s in b.palette])
     return np.array(rgb, "f4"), np.array(alpha, "u1"), np.array(glow, bool), shapes, opaque, books
 
@@ -102,11 +101,11 @@ def geometry(a, mats, eye, look):
                     tx, ty, tz = tx[~skip], ty[~skip], tz[~skip]
                 if len(idx) == 0:
                     continue
-                lower, upper = lo[selected], hi[selected]
-                vertices = np.repeat(lower[:, None, :], 4, axis=1)
+                l, r = lo[selected], hi[selected]
+                vertices = np.repeat(l[:, None, :], 4, axis=1)
                 vertices[:, :, axis] = plane[selected, None]
-                vertices[:, 1:3, u] = upper[:, u, None]
-                vertices[:, 2:4, v] = upper[:, v, None]
+                vertices[:, 1:3, u] = r[:, u, None]
+                vertices[:, 2:4, v] = r[:, v, None]
                 # Occlusion in the four cells tangent to each visible surface.
                 occ = np.zeros(len(idx), "f4")
                 for j in (u, v):
@@ -141,39 +140,6 @@ def geometry(a, mats, eye, look):
                 color += np.array([1.0, 3.0, 7.0]) * np.maximum(0, 1 - factor[:, None])
                 rgba = np.column_stack((color.clip(0, 255), alpha[idx])).astype("u1")
                 yield vertices, rgba
-
-
-class EmptyView(ValueError):
-    """There is no geometry to frame in this view."""
-
-
-class PreviewError(RuntimeError):
-    """An optional renderer is unavailable or the requested view exceeds its limits."""
-
-
-def _fit(size, width, height):
-    """Fit an orthographic view and crop empty margins on wide elevations."""
-    zoom = 0.93 * min(width / size[0], height / size[1])
-    if size[1] * zoom < height * 0.72:
-        height = max(round(height * 0.36), round(size[1] * zoom + 0.08 * height))
-    return zoom, height
-
-
-def ortho(b, direction, width):
-    """Frame Studio like the CPU preview without retaining every projected face."""
-    basis = vectors(-np.asarray(direction, dtype=float))
-    lo = np.full(2, np.inf)
-    hi = -lo
-    for faces, _ in geometry(b.data, materials(b, overrides=False), None, basis[2]):
-        flat = faces.reshape(-1, 3) @ basis[:2].T
-        lo = np.minimum(lo, flat.min(axis=0))
-        hi = np.maximum(hi, flat.max(axis=0))
-    if not np.isfinite(lo).all():
-        raise EmptyView("No visible geometry")
-    size = np.maximum(hi - lo, 1e-4)
-    zoom, h = _fit(size, width, round(width * 0.74))
-    center = ((lo + hi) * 0.5) @ basis[:2]
-    return basis, center - np.linalg.norm(b.size) * 1.1 * basis[2], width / zoom, h
 
 
 def render(
@@ -233,17 +199,19 @@ def render(
         else:
             items.append((view[:, :, :2], rgba, view[:, :, 2].mean(axis=1)))
     if not items:
-        raise EmptyView(f"Camera sees no geometry: {path.name}")
-    quads, colors, depths = (np.concatenate(group) for group in zip(*items, strict=True))
+        raise ValueError(f"Camera sees no geometry: {path.name}")
+    quads, colors, depths = (np.concatenate(group) for group in zip(*items))
     del items
     if not perspective:
         left = quads.min(axis=(0, 1))
         size = (quads.max(axis=(0, 1)) - left).clip(1e-4)
-        zoom, cropped = _fit(size, W, H)
+        zoom = 0.93 * min(W / size[0], H / size[1])
         quads = (quads - left) * zoom + ([W, H] - size * zoom) * 0.5
-        if cropped != H:
-            quads[:, :, 1] -= (H - cropped) / 2
-            H = cropped
+        # Crop wide areas of empty paper in elevation/plan views.
+        if size[1] * zoom < H * 0.72:
+            new_h = max(round(H * 0.36), round(size[1] * zoom + 0.08 * H))
+            quads[:, :, 1] -= (H - new_h) / 2
+            H = new_h
     top, bottom = (
         ((148, 191, 217), (240, 234, 215)) if perspective else ((222, 230, 236), (247, 245, 238))
     )

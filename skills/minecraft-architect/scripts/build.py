@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 sys.dont_write_bytecode = True
 try:
+    import numpy as np
     from architect import (
         Build,
         audit,
@@ -26,7 +27,6 @@ try:
         sponge,
         world,
     )
-    from architect.render import EmptyView, PreviewError
 except ModuleNotFoundError as exc:
     raise SystemExit(f"{exc}. Use Python 3.10+ with numpy and Pillow.") from None
 
@@ -53,9 +53,7 @@ def choices(value, allowed):
 
 
 def summary(out, key, b, report):
-    from numpy import bincount
-
-    counts = bincount(b.data.ravel(), minlength=len(b.palette))
+    counts = np.bincount(b.data.ravel(), minlength=len(b.palette))
     blocks = collections.Counter()
     for i, state in enumerate(b.palette[1:], 1):
         blocks[split(state)[0]] += int(counts[i])
@@ -73,100 +71,22 @@ def summary(out, key, b, report):
 def previews(b, p, stage, views, layers, cut_z, report):
     key = p.name
     w, h, _ = b.size
-    perspective = any(v in ("cover", "detail") or (v == "cameras" and b.cameras) for v in views)
-    ortho = any(v in VIEWS and v != "cut" for v in views)
-
-    def warn(message):
-        warning = f"preview_fallback: {message}"
-        if warning not in report["warnings"]:
-            report["warnings"].append(warning)
-            print(f"{message} Using the basic CPU preview.", file=sys.stderr)
-
     with ExitStack() as cleanup:
-        studio = scene = None
-        if (p.studio and (ortho or perspective)) or (p.vanilla and perspective):
-            from importlib.util import find_spec
+        studio = None
+        if p.studio and any(mode != "cut" for mode in views):
+            from architect.studio import Studio
 
-            from architect.client import DOWNLOAD_NOTICE, ClientError, find_client
-
-            try:
-                # Don't download for an unavailable renderer or start Numba without assets.
-                if find_spec("numba") is None:
-                    raise PreviewError("Enhanced previews need Numba.")
-                if p.studio and find_spec("moderngl") is None:
-                    raise PreviewError("Studio needs ModernGL 5.x and OpenGL 3.3.")
-                if p.allow_client_download:
-                    print(DOWNLOAD_NOTICE, file=sys.stderr, flush=True)
-                jar = find_client(
-                    p.client_jar, allow_download=p.allow_client_download, offline=p.offline
-                )
-                # The CLI owns this process. Don't change thread settings for Python API callers.
-                if "numba" not in sys.modules:
-                    os.environ.setdefault("NUMBA_NUM_THREADS", str(min(16, os.cpu_count() or 1)))
-                from architect.preview import Assets, Scene
-
-                with Assets(jar) as assets:
-                    if p.studio:
-                        from architect.studio import Studio
-
-                        studio = cleanup.enter_context(Studio(b, p.studio, p.samples, jar=assets))
-                        scene = studio.scene
-                    else:
-                        scene = Scene.from_build(b, assets)
-                if scene.approximations:
-                    report["preview_approximations"] = scene.approximations
-            except ImportError as exc:
-                if exc.name and exc.name.startswith("architect"):
-                    raise
-                warn(f"Enhanced previews need compatible NumPy and Numba packages ({exc}).")
-            except (ClientError, PreviewError) as exc:
-                warn(str(exc))
-        elif p.vanilla and ortho:
-            print("Vanilla uses perspective cameras. Orthographic views use CPU.", file=sys.stderr)
-
-        # PNG encoding releases the GIL. Limit in-flight full-size images and
-        # propagate worker errors before any staged output can be published.
-        writers = None
-        pending = collections.deque()
-
-        def save(image, path):
-            nonlocal writers
-            if len(views) == 1 and (views[0] != "cameras" or len(b.cameras) == 1):
-                image.save(path, compress_level=2)
-                return
-            if writers is None:
-                from concurrent.futures import ThreadPoolExecutor
-
-                writers = cleanup.enter_context(ThreadPoolExecutor(max_workers=3))
-            if len(pending) == 3:
-                pending.popleft().result()
-            pending.append(writers.submit(image.save, path, compress_level=2))
+            studio = Studio(b, p.studio, p.samples)
+            cleanup.callback(studio.close)
 
         def draw(label, info, **kwargs):
-            try:
-                draw_view(label, info, **kwargs)
-            except EmptyView as exc:
-                report["warnings"].append(f"empty_preview: {label}")
-                print(f"Skipping {label}: {exc}", file=sys.stderr)
-
-        def draw_view(label, info, **kwargs):
             dest = stage / f"{key}-{label}.png"
-            if studio is not None and studio.ctx is not None and label != "cut":
-                try:
-                    save(studio.render(width=p.width, **kwargs), dest)
-                    info.update(renderer="studio", light=p.studio, samples=p.samples)
-                except PreviewError as exc:
-                    warn(str(exc))
-            elif p.vanilla and scene is not None and "eye" in kwargs:
-                aspect = kwargs.pop("aspect", 1.6)
-                image = scene.camera(**kwargs, size=(p.width, round(p.width / aspect)))
-                save(image, dest)
-                info.update(renderer="vanilla", samples=1)
-            if "renderer" not in info:
+            if studio is not None and label != "cut":
+                studio.render(dest, width=p.width, **kwargs)
+                info.update(renderer="procedural-gl", light=p.studio, samples=p.samples)
+            else:
                 render(b, dest, width=p.width, **kwargs)
                 info.update(renderer="cpu")
-            if b.colors and (p.studio or p.vanilla):
-                info["custom_colors"] = info["renderer"] == "cpu"
             report["views"].append(dict(file=dest.name, width=p.width, **info))
 
         for mode in views:
@@ -179,14 +99,12 @@ def previews(b, p, stage, views, layers, cut_z, report):
                 lens = {"eye": eye, "target": target, "fov": fov}
                 draw(mode, dict(aspect="16:9", **lens), aspect=16 / 9, **lens)
             elif mode == "cut":
-                if not b.data[:, : cut_z + 1].any():
+                if not np.any(b.data[:, : cut_z + 1]):
                     report["warnings"].append("empty_cutaway")
                     continue
                 draw(mode, {"cut_z": cut_z}, direction=VIEWS[mode], cut=(w, h, cut_z + 1))
             else:
                 draw(mode, {"cut_z": None}, direction=VIEWS[mode])
-        for job in pending:
-            job.result()
         for y in layers:
             dest = stage / f"{key}-y{y}.png"
             floorplan(b, dest, y)
@@ -194,7 +112,7 @@ def previews(b, p, stage, views, layers, cut_z, report):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("design", type=Path, help="Your Python file defining design() -> Build")
     parser.add_argument(
         "--out", required=True, type=Path, help="Output folder, preferably a fresh work directory"
@@ -213,34 +131,14 @@ def main():
     parser.add_argument("--layers", default="", help="Comma-separated horizontal cuts by Y level")
     parser.add_argument("--cut-z", type=int, help="Last visible Z for cutaway from south")
     parser.add_argument(
-        "--width", type=int, help="PNG width 240..3200 (CPU 980, enhanced draft 800 / final 2560)"
-    )
-    preview = parser.add_mutually_exclusive_group()
-    preview.add_argument(
-        "--studio",
-        choices=("day", "dusk", "solid"),
-        help="Daylight, dusk or structural fill. Needs Numba, ModernGL 5, OpenGL 3.3 "
-        "and the Java 1.21.1 client. Cuts and layers use the basic CPU preview.",
-    )
-    preview.add_argument(
-        "--vanilla",
-        action="store_true",
-        help="CPU perspective views (cover, detail, cameras) using Numba and the Java 1.21.1 client",
+        "--width", type=int, help="PNG width 240..3200 (CPU 980, studio draft 800 / final 2560)"
     )
     parser.add_argument(
-        "--samples", type=int, help="Studio samples per pixel, 1..256 (draft 4, final 9)"
+        "--studio",
+        choices=("day", "dusk"),
+        help="Optional OpenGL procedural lighting, excluding cuts and layers",
     )
-    parser.add_argument("--client-jar", type=Path, help="Local Java 1.21.1 client (or CLIENT_JAR)")
-    network = parser.add_mutually_exclusive_group()
-    network.add_argument(
-        "--allow-client-download",
-        action="store_true",
-        help="If needed, save permission to download this version from Mojang. Requires use "
-        "rights and agreement to https://www.minecraft.net/en-us/eula. Revoke with client.py --clear.",
-    )
-    network.add_argument(
-        "--offline", action="store_true", help="Block downloads even with saved permission"
-    )
+    parser.add_argument("--samples", type=int, help="Studio samples per pixel (draft 4, final 24)")
     parser.add_argument("--draft", action="store_true", help="QA and previews only")
     parser.add_argument("--strict", action="store_true", help="Refuse delivery if there are warnings")
     parser.add_argument(
@@ -249,15 +147,15 @@ def main():
     parser.add_argument(
         "--replace",
         action="store_true",
-        help="Replace only the files generated in this run. Other files are kept.",
+        help="Replace same-name generated files in this output directory",
     )
     p = parser.parse_args()
     if p.width is None:
-        p.width = (800 if p.draft else 2560) if p.studio or p.vanilla else 980
+        p.width = (800 if p.draft else 2560) if p.studio else 980
     if p.samples is not None and (not p.studio or not 1 <= p.samples <= 256):
         parser.error("Set --studio and use 1..256 samples")
     if p.samples is None:
-        p.samples = 4 if p.draft else 9
+        p.samples = 4 if p.draft else 24
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", p.name) or p.name.upper() in {
         "AUX",
         "CON",
@@ -268,12 +166,9 @@ def main():
         parser.error("Use a file name of letters, digits, hyphens and underscores")
     if not (240 <= p.width <= 3200):
         parser.error("Width must be between 240 and 3200")
-    try:
-        formats = choices(p.formats, ["schem", "litematic", "world"])
-        views = choices(p.views, [*VIEWS, "cameras", "cover", "detail"])
-        layers = list(dict.fromkeys(int(x) for x in p.layers.split(",") if x.strip()))
-    except ValueError as exc:
-        parser.error(str(exc))
+    formats = choices(p.formats, ["schem", "litematic", "world"])
+    views = choices(p.views, [*VIEWS, "cameras", "cover", "detail"])
+    layers = list(dict.fromkeys(int(x) for x in p.layers.split(",") if x.strip()))
     source = p.design.resolve(strict=True)
     sys.path.append(str(source.parent))
     fn = runpy.run_path(str(source), run_name="mc_design").get("design")
@@ -312,31 +207,15 @@ def main():
                     {"schem": sponge, "litematic": litematic}[fmt](b, dest)
                 r["verified_files"].append(dest.name)
         summary(stage, key, b, r)
-        report = p.out / f"{key}-check.json"
-        files = sorted(stage.iterdir(), key=lambda f: f.name == report.name)
-        conflict = []
-        for f in files:
-            dest = p.out / f.name
-            if dest.is_symlink() or (dest.exists() and not dest.is_file()):
-                parser.error(f"Expected a regular output file at {dest}")
-            if not p.replace and dest.exists():
-                conflict.append(f.name)
-        if conflict:
+        files = list(stage.iterdir())
+        conflict = [f.name for f in files if (p.out / f.name).exists()]
+        if conflict and not p.replace:
             parser.error(
                 f"Output exists: {conflict}. Choose a new --out or --name, or --replace own files."
             )
-        try:
-            # The report identifies a complete delivery. Retire it only after
-            # preflight, before the first replacement, and publish its successor last.
-            if p.replace:
-                report.unlink(missing_ok=True)
-            for f in files:
-                os.replace(f, p.out / f.name)
-                logical_files.append(f.name)
-        except OSError as exc:
-            parser.error(
-                f"Incomplete output. Retry in a fresh directory. Published {logical_files}. {exc}"
-            )
+        for f in files:
+            os.replace(f, p.out / f.name)
+            logical_files.append(f.name)
     print(
         json.dumps(
             {
@@ -348,7 +227,9 @@ def main():
     )
     print(str(p.out.resolve()), " | ", ", ".join(sorted(logical_files)))
     if failed:
-        print("Diagnostic output only. Prior exports, if any, do not reflect this run.", file=sys.stderr)
+        print(
+            "Diagnostic output only. Prior exports, if any, do not reflect this run.", file=sys.stderr
+        )
         return 2
     return 0
 

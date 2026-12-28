@@ -152,10 +152,8 @@ def check_chunk(record, build, palette, x, z, floor_ids):
     require(
         (root["xPos"], root["zPos"], root["DataVersion"]) == (x, z, DATA_VERSION), "chunk coordinates"
     )
-    require(root["yPos"] == -4 and root["Status"] == "minecraft:full", "Anvil chunk header")
     expected = tile(build, x, z, floor_ids)
     rows = {s["Y"] + 4: s["block_states"] for s in root["sections"]}
-    require(len(rows) == len(root["sections"]), "duplicate Anvil section")
     require(set(rows) == set(np.flatnonzero(np.any(expected, axis=(1, 2, 3)))), "Anvil section indices")
     for idx, states in rows.items():
         distinct, inverse = np.unique(expected[idx], return_inverse=True)

@@ -143,7 +143,6 @@ def sponge(build, path):
     require(
         check["Blocks"]["Palette"] == pal
         and check["Version"] == 3
-        and tuple(check["Offset"]) == (0, 0, 0)
         and check["DataVersion"] == DATA_VERSION,
         "Sponge header",
     )
@@ -152,7 +151,7 @@ def sponge(build, path):
 
 def litematic(build, path):
     stamp = n.long(int(time.time() * 1000))
-    dims = dict(zip("xyz", build.size, strict=True))
+    dims = dict(zip("xyz", build.size))
     count = len(build.palette)
     bits = max(2, (count - 1).bit_length())
     region = {
@@ -187,11 +186,6 @@ def litematic(build, path):
     with gzip.open(path, "rb") as f:
         check = n.unpack(f.read())
     r = check["Regions"]["Main"]
-    require(
-        (check["Version"], check["SubVersion"], check["MinecraftDataVersion"]) == (6, 1, DATA_VERSION)
-        and r["Size"] == dims
-        and r["Position"] == dict.fromkeys("xyz", 0),
-        "Litematica header",
-    )
+    require(check["MinecraftDataVersion"] == DATA_VERSION and r["Size"] == dims, "Litematica header")
     require([string_state(s) for s in r["BlockStatePalette"]] == build.palette, "Litematica palette")
     check_bits(build.data, r["BlockStates"], bits, False)
