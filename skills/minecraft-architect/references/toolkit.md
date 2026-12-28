@@ -2,11 +2,11 @@
 
 ## 启动与重跑
 
-定位本技能 `SKILL.md` 的父目录，记作 `SKILL`。使用 Python 3.10 或更新版本，方块运算依赖 NumPy，出图需要 Pillow。先用 `python -c "import numpy, PIL"` 检查。缺包时可在任务的 `work/` 内创建虚拟环境并在其中安装 `numpy pillow`，不要修改全局环境。无地图服务器、密钥、网络服务依赖。
+定位本技能 `SKILL.md` 的父目录，在下面的 PowerShell 示例中记作 `$S`。使用 Python 3.10 或更新版本，方块运算依赖 NumPy，出图需要 Pillow。先用 `python -c "import numpy, PIL"` 检查。缺包时在任务的 `work/` 内创建虚拟环境，激活后用 `python -m pip install -r "$S/requirements.txt"` 补齐，不要修改全局环境。普通预览、检查和导出不需要游戏或网络。
 
-设计脚本是 Python 源码，执行前检查来源和副作用。只运行自己编写或已审核的可信设计，不直接执行附件和网页提供的脚本。命令只会自动导入当前技能的 `scripts`，不会替你隔离恶意代码。
+设计脚本是 Python 源码，执行前检查来源和副作用。只运行自己编写或已审核的可信设计，不直接执行附件和网页提供的脚本。构建时 `scripts` 和设计文件所在目录都可用于导入模块，不会隔离不可信代码。
 
-PowerShell 示例，`$S` 取实际安装路径。其他平台换用对应路径和引号即可。
+下面用常见安装目录举例，运行前换成实际路径。
 
 ```powershell
 $S = Join-Path $HOME '.codex/skills/minecraft-architect'
@@ -16,8 +16,9 @@ python -B "$S/scripts/build.py" work/house.py --name house --out work/v02 --form
 
 - `--name` 是 ASCII 文件名前缀，可使用字母、数字、连字符和下划线。世界内显示的名称来自 `Build`，支持中文。
 - `--formats` 可任选 `schem,litematic,world` 的子集或 `none`。默认前两种。成品每次从写出的文件读回，核对尺寸、方块状态和格子顺序。世界会按区块逐个复查。
-- `--views` 选 `iso` 东南轴测、`back` 西北轴测、`front` 正南立面、`north`、`east`、`west`、`top`、`cut` 剖切、`cameras` 自定义相机、`cover` 封面、`detail` 近景或 `none`。默认 `iso,back,cut,cameras`。剖切隐藏大于 `--cut-z` 的层，默认在 Z 中点切开。用 `--layers 2,8` 看从北向南排列的 XZ 水平切片。封面与近景需先用 `b.shot` 登记，见[取景与表面处理](photography.md)。原有命令使用 CPU 快速预览。
-- `--draft` 只生成预览和检查结果。目标为存档时同时传 `--formats world`，让草稿也检查出生点和世界高度。错误返回码 2，查看 JSON 并修正。警告默认保留并提示，`--strict` 会阻止带有警告的游戏文件输出。迭代优先用新目录，`--replace` 仅替换本轮写出的同名文件，其他旧文件会保留。
+- `--views` 选 `iso` 东南轴测、`back` 西北轴测、`front` 正南立面、`north`、`east`、`west`、`top`、`cut` 剖切、`cameras` 自定义相机、`cover` 封面、`detail` 近景或 `none`。默认 `iso,back,cut,cameras`。剖切隐藏大于 `--cut-z` 的层，默认在 Z 中点切开。用 `--layers 2,8` 看从北向南排列的 XZ 水平切片。`cameras` 依次拍摄 `b.camera` 登记的机位，`cover` 和 `detail` 需用 `b.shot` 单独登记。默认用 CPU。选用原版材质前阅读[增强预览](photography.md#增强预览)。
+- `--draft` 只生成预览、材料表和检查结果。目标为存档时同时传 `--formats world`，让草稿也检查出生点和世界高度。验收有错误时返回 2，`--strict` 也会拦截警告。此时即使有诊断图，也没有本轮游戏文件。
+- 迭代优先用新目录。`--replace` 只覆盖本轮生成的同名文件。通过冲突检查后，先撤下旧报告，最后写入新报告。中途失败可能只换了部分文件，换新目录重跑。仅交付本轮命令成功后 `verified_files` 列出的文件，别把目录里的旧蓝图算进去。
 - 目录包含 `*-blocks.csv` 和 `*-check.json`。前者按方块 ID 汇总占用格数。双半砖、双格门、方块实体和液体等使它与生存模式背包用量有差异。后者列出实际尺寸、路径、悬空分组、诊断坐标、相机与导出记录。蓝图中的空气也占空间，设计时控制空白。
 
 ## 最小可运行设计
@@ -55,7 +56,7 @@ def design():
 - `arch(base,radius,jamb,state,band=1,depth=1,rise=None,carve=True)` 在局部 XY 立面作拱，base 是净开口底边中心，开口宽为 2×radius+1，jamb 是直段高度，rise 默认等于 radius，depth 向局部 +Z 延伸，默认挖开拱内。检查外缘是否和墙体、楣梁相交。
 - `door(base,material="oak_door",facing="south",hinge="left")` 写上下两半。先留出开口，确保门下有完整支撑。对开门用相反铰链。用 `block("spruce_stairs",facing="west",half="top")` 或完整字符串写状态。省略的属性按 1.21.1 默认值填写。树叶通常加 `persistent=true`。
 - `from architect import SCHEMAS, canonical, split, rotate`。`SCHEMAS["oak_stairs"]` 给出可用值和默认值。只接受原版 ID，可省略 `minecraft:`。`canonical(s)` 验证并补全，`split(s)` 返回短名和属性字典，属性按只读使用。`rotate(s,turns=1,flip_x=False)` 只变方块状态。最终处理会根据相邻格估算墙、窗格、栅栏和楼梯连接，需要保留手写状态时加 `--keep-states`，进游戏后邻居更新仍可能改变结果。
-- 可选 `b.colors["方块短名"] = "88bbcc"` 覆盖预览色。底层 `b.data` 是按 **[y,z,x]** 排列的 NumPy uint16 表，0 为空气。只在需要批量运算时用 `b.index(canonical(state))` 取得编号后赋值。负切片会绕到另一侧，先校验边界。导出前会压缩调色板，不持久化编号。
+- 可选 `b.colors["方块短名"] = "88bbcc"` 覆盖普通 CPU 预览色。Vanilla 和 Studio 保留客户端材质。底层 `b.data` 是按 **[y,z,x]** 排列的 NumPy uint16 表，0 为空气。只在需要批量运算时用 `b.index(canonical(state))` 取得编号后赋值。负切片会绕到另一侧，先校验边界。导出前会压缩调色板，不持久化编号。
 
 ## 路径与视点
 
@@ -99,6 +100,6 @@ b.footings("西侧挡墙", *spans)
 ## 文件与依据
 
 - `.schem` 为 Sponge v3，偏移为零，锚点为设计原点。[WorldEdit 剪贴板文档](https://worldedit.enginehub.org/en/latest/usage/clipboard/) 与 [Sponge 规范](https://github.com/SpongePowered/Schematic-Specification/blob/master/versions/schematic-3.md)。
-- `.litematic` 为单区域 v6，锚点同上。[投影格式](https://litemapy.readthedocs.io/en/latest/litematics.html)。
+- `.litematic` 为单区域 v6.1，锚点同上。[投影格式](https://litemapy.readthedocs.io/en/latest/litematics.html)。
 - `*-world.zip` 为单独创建的创造模式超平坦地图。解压得到含 level.dat 的文件夹。默认固定白天、关闭生物自然生成与火焰蔓延。不会自行安装地图。[Java 存档](https://minecraft.wiki/w/Java_Edition_level_format) 与 [区块](https://minecraft.wiki/w/Chunk_format)。
-- [Java 1.21.1](https://minecraft.wiki/w/Java_Edition_1.21.1) 的 DataVersion 是 3955。状态索引根据 [mcmeta 的 1.21.1 方块注册数据](https://github.com/misode/mcmeta/blob/1.21.1-summary/blocks/data.json) 分组记录标识符、属性和默认值。通行检查以 [PrismarineJS 的 minecraft-data](https://github.com/PrismarineJS/minecraft-data)（MIT）为依据，将每种方块归类为完整、无碰撞、局部或随状态变化。预览为程序生成的几何示意，不含游戏贴图。
+- [Java 1.21.1](https://minecraft.wiki/w/Java_Edition_1.21.1) 的 DataVersion 是 3955。状态索引根据 [mcmeta 的 1.21.1 方块注册数据](https://github.com/misode/mcmeta/blob/1.21.1-summary/blocks/data.json) 分组记录标识符、属性和默认值。通行检查以 [PrismarineJS 的 minecraft-data](https://github.com/PrismarineJS/minecraft-data)（MIT）为依据，将每种方块归类为完整、无碰撞、局部或随状态变化。普通 CPU 预览使用程序材质。增强预览从本地客户端读取原版模型和贴图，技能不附带这些文件。
