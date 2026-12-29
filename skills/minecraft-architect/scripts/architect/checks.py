@@ -374,18 +374,33 @@ def audit(b, resolve=True, world=False):
             "suspicious_gravel",
         ) or n.endswith(("_concrete_powder", "_anvil"))
 
+    # Only check planting surfaces known inside the selection. The floor under
+    # Y=0 can be supplied later by the target site.
+    azalea = {"azalea", "flowering_azalea"}
+    crops = {"wheat", "beetroots", "potatoes", "carrots"}
+    soil = {
+        "dirt", "grass_block", "podzol", "coarse_dirt", "mycelium",
+        "rooted_dirt", "moss_block", "mud", "muddy_mangrove_roots", "clay", "farmland",
+    }
     for x, y, z in cells(
         a,
         [
             fragile(n)
             or n.endswith(("_door", "_bed"))
             or n in ("lantern", "soul_lantern", "water", "lava")
+            or n in azalea
+            or n in crops
             for n, p in table
         ],
     ):
         name, p = state(x, y, z)
         pos = (x, y, z)
-        if name.endswith("_door"):
+        if name in azalea or name in crops:
+            if y:
+                under = state(x, y - 1, z)[0]
+                if (name in crops and under != "farmland") or (name in azalea and under not in soil):
+                    note("planting_surface", pos)
+        elif name.endswith("_door"):
             dy = 1 if p["half"] == "lower" else -1
             adj, q = state(x, y + dy, z)
             if (
@@ -413,7 +428,10 @@ def audit(b, resolve=True, world=False):
                 note("exposed_fluid", pos)
         elif y > 0 and state(x, y - 1, z)[0] in ("water", "lava", "air"):
             note("falling_block", pos)
-    for name, props in table:
+    entity_materials = set()
+    for state_id, (name, props) in enumerate(table):
+        if not counts[state_id]:
+            continue
         if (
             name.endswith("_leaves")
             and props["persistent"] == "false"
@@ -438,8 +456,18 @@ def audit(b, resolve=True, world=False):
             "dispenser",
             "dropper",
         )
-        if needs_entity and "block_entity_data_not_written" not in warnings:
-            warnings.append("block_entity_data_not_written")
+        if needs_entity or name in (
+            "smoker", "blast_furnace", "brewing_stand", "enchanting_table",
+            "campfire", "soul_campfire", "beehive", "bee_nest", "bell",
+            "ender_chest", "shulker_box", "conduit", "daylight_detector", "comparator",
+            "suspicious_sand", "suspicious_gravel", "sculk_sensor", "calibrated_sculk_sensor",
+            "sculk_shrieker", "sculk_catalyst", "trial_spawner", "vault", "moving_piston",
+            "command_block", "repeating_command_block", "chain_command_block",
+            "jigsaw", "structure_block", "end_portal", "end_gateway",
+        ):
+            entity_materials.add(name)
+    if entity_materials:
+        warnings.append("block_entity_data_not_written")
     islands, loose, examples = unsupported(a)
     if islands:
         warnings.append("disconnected_from_base")
@@ -481,6 +509,7 @@ def audit(b, resolve=True, world=False):
         "footings": footings,
         "shots": _composition(b, errors),
         "weathering": b.weathering,
+        "block_entity_materials": sorted(entity_materials),
         "disconnected": {"parts": islands, "cells": loose, "samples": examples},
         "defects": defects,
         "errors": errors,

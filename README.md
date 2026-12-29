@@ -31,6 +31,19 @@ $minecraft-architect 在 41 × 35 格的河岸地块上建一座两层茶馆。�
 
 </details>
 
+## 世界建筑研习
+
+从[世界建筑索引](skills/minecraft-architect/references/architecture.md)按地点、年代或空间问题选读。想做临街店铺，可以先比较[欧洲街屋](skills/minecraft-architect/references/europe-streets.md)与[日本町家](skills/minecraft-architect/references/east-asia.md)，再用[剖面工具](skills/minecraft-architect/references/sections.md)推敲柱距和屋顶，用[门禁与视线检查](skills/minecraft-architect/references/access.md)核对打烊后的通道。
+
+[四座书馆](skills/minecraft-architect/references/reading-rooms.md)和[六个小工程](skills/minecraft-architect/references/field-exercises.md)各有独立的设计练习，也能组成一座[十座建筑漫游场](skills/minecraft-architect/scripts/examples/atlas.py)。从仓库根目录运行以下命令，即可检索资料、检查动线并生成练习场草稿。
+
+```sh
+python -B skills/minecraft-architect/scripts/find_examples.py 街屋 借景
+python -B skills/minecraft-architect/scripts/build.py skills/minecraft-architect/scripts/examples/atlas.py --name studies --out work/studies --formats world --draft --views top
+```
+
+完整资料随 `main` 分支安装。手动下载的发行包以对应发布版本为准。
+
 <a id="examples"></a>
 
 ## 直接下载建筑
@@ -81,7 +94,7 @@ python -B skills/minecraft-architect/scripts/build.py skills/minecraft-architect
 
 ## English quick start
 
-Use the install prompt below in Codex, or extract [minecraft-architect.zip](https://github.com/1gbc/minecraft-architect/releases/latest/download/minecraft-architect.zip) into `~/.codex/skills/`. The guides are in Chinese. Building uses Python 3.10+, NumPy and Pillow. The [Python commands](#python) also work without Codex.
+Use the install prompt below in Codex, or extract [minecraft-architect.zip](https://github.com/1gbc/minecraft-architect/releases/latest/download/minecraft-architect.zip) into `~/.codex/skills/`. The [world architecture guide](skills/minecraft-architect/references/architecture.md) links to ten original study designs, section tools and access checks. The guides are in Chinese. Building uses Python 3.10+, NumPy and Pillow. The [Python commands](#python) also work without Codex.
 
 ```text
 $skill-installer Install https://github.com/1gbc/minecraft-architect/tree/main/skills/minecraft-architect
