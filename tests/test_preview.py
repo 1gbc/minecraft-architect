@@ -697,6 +697,42 @@ class SceneTests(unittest.TestCase):
                     self.assertGreater(line[~rails].min() - line[rails].max(), 30)
 
     @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_coarse_shadow_map_does_not_shade_its_own_plane(self):
+        import numpy as np
+
+        # Extend only the empty bounds. The same lit floor then spans far
+        # fewer shadow texels per block along the projected long axis.
+        def floor(width):
+            b = self.b = self.Build((width, 1, 16))
+            b.box((0, 0, 0), (63, 0, 15), "white_concrete")
+            with self.studio(self.prepare()) as gpu:
+                gpu.set_light("day", sun_elevation=45, sun_azimuth=90)
+                image = gpu.render(
+                    width=192, aspect=2, eye=(31.5, 8.5, 7.5), target=(31.5, 0.5, 7.5), fov=70
+                )
+                return np.asarray(image, float)
+
+        reference = floor(64)
+        coarse = floor(16384)
+        self.assertLessEqual(np.abs(coarse - reference).mean(), 0.3)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_coarse_shadow_map_keeps_blockers_beyond_contact_range(self):
+        import numpy as np
+
+        b = self.b = self.Build((8192, 9, 16))
+        b.box((0, 0, 0), (63, 0, 15), "white_concrete")
+        b.box((35, 1, 0), (35, 8, 15), "white_concrete")
+        with self.studio(self.prepare()) as gpu:
+            gpu.set_light("day", sun_elevation=45, sun_azimuth=90)
+            image = gpu.render(
+                width=192, aspect=2, eye=(26.5, 10.5, 7.5), target=(26.5, 0.5, 7.5), fov=70
+            )
+        # The wall casts to x=27. Both strips are out of reach of the short rays.
+        red = np.asarray(image)[:, :, 0]
+        self.assertGreater(red[:, 58:72].mean(), red[:, 120:134].mean() + 20)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
     def test_contact_shadows_follow_straight_edges(self):
         import numpy as np
 
