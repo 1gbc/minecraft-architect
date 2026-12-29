@@ -57,8 +57,13 @@ void main(){
         // This gives a constant clip slope on triangles crossing nearZ.
         // At a visible point Z the interpolated bound is at most
         // (1-nearZ/Z)*sqrt(Z/(farZ-nearZ)), below the exact fragment value.
-        float slope=sqrt(max(nearZ,rel.z-2.)/(farZ-nearZ));
-        gl_Position=vec4(rel.xy*scale,2.*(rel.z-nearZ)*slope-rel.z,rel.z);
+        // Tighten the bound for early rejection of nearby layers. If any
+        // corner has d > 3, all have d > 1. Weighting by d, subtracting
+        // 1/d covers the variance of Z (at most 1 for a span below two).
+        float d=rel.z-nearZ;
+        float margin=d>3.?1./d:2.;
+        float slope=sqrt(max(nearZ,rel.z-margin)/(farZ-nearZ));
+        gl_Position=vec4(rel.xy*scale,2.*d*slope-rel.z,rel.z);
     }
 #endif
 }
