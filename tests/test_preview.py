@@ -916,9 +916,32 @@ class SceneTests(unittest.TestCase):
             np.testing.assert_array_equal(face(b, (3, 2, z), 5)[:, 1] >> 6, 3)
 
         b.put((2, 2, z), "stone")
-        with patch("architect.preview.irradiance.propagate") as extra:
+        with patch("architect.preview.irradiance._block_light") as extra:
             self.assertFalse(face(b, (3, 2, z), 5)[:, 1].any())
             extra.assert_not_called()
+
+    def test_cool_light_uses_bounded_windows_across_tile_corners(self):
+        import numpy as np
+
+        from architect.preview import irradiance
+
+        # The same lamp reaches four tiles, even after extending the unlit end.
+        for width in (144, 304):
+            with self.subTest(width=width):
+                b = self.Build((width, 6, 144))
+                b.box((0, 0, 0), (width - 1, 0, 143), "stone")
+                b.put((64, 1, 64), "sea_lantern")
+                sc = self.Scene.from_build(b, self.assets, origin=(-35, -4, -97), tile=37)
+                with patch.object(irradiance, "_COLD_TILE", width):
+                    expected = irradiance.fields(b, sc)
+                with (
+                    patch.object(irradiance, "_COLD_TILE", 32),
+                    patch.object(irradiance, "_block_light", wraps=irradiance._block_light) as solve,
+                ):
+                    actual = irradiance.fields(b, sc)
+                self.assertEqual([c.args[0].shape for c in solve.call_args_list], [(8, 64, 64)] * 4)
+                self.assertTrue((actual[:, :, 1] >> 6).any())
+                np.testing.assert_array_equal(actual, expected)
 
     def test_cool_lamps_reach_recessed_faces(self):
         import numpy as np
