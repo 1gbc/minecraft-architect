@@ -52,7 +52,13 @@ void main(){
     vec3 rel=view*(pos-eye);
     if(span>0.)
         gl_Position=vec4(rel.xy*scale,2.*rel.z/farZ-1.,1.);
-    else
-        gl_Position=vec4(rel.xy*scale,((farZ+nearZ)*rel.z-2.*nearZ*farZ)/(farZ-nearZ),rel.z);
+    else{
+        // All 1.21.1 quads span less than two blocks, including displaced fluids.
+        // This gives a constant clip slope on triangles crossing nearZ.
+        // At a visible point Z the interpolated bound is at most
+        // (1-nearZ/Z)*sqrt(Z/(farZ-nearZ)), below the exact fragment value.
+        float slope=sqrt(max(nearZ,rel.z-2.)/(farZ-nearZ));
+        gl_Position=vec4(rel.xy*scale,2.*(rel.z-nearZ)*slope-rel.z,rel.z);
+    }
 #endif
 }

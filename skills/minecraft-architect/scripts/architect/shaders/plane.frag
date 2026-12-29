@@ -1,5 +1,6 @@
 #version 330
 // Coarse coverage of the nearest water surface or vertical glazing, after opaque depth.
+#include "depth.glsl"
 uniform sampler2D opaqueDepth;
 uniform vec2 grid,frame;
 uniform vec4 maskPlane;
@@ -9,6 +10,7 @@ flat in vec4 material,tint;
 out vec4 coverage;
 
 void main(){
+    gl_FragDepth=max(gl_FragCoord.z,cameraDepth());
     if(maskPlane.y<-.5){
         if(material.z<.5 || normal.y<=.999) discard;
         coverage=vec4(0.);
@@ -22,7 +24,7 @@ void main(){
         coverage=vec4(0.,0.,0.,1.);
         return;
     }
-    if(gl_FragCoord.z>=texelFetch(opaqueDepth,ivec2(gl_FragCoord.xy/grid*frame),0).r) discard;
+    if(gl_FragDepth>=texelFetch(opaqueDepth,ivec2(gl_FragCoord.xy/grid*frame),0).r) discard;
     int face=int(round(tint.a*8.));
     float h=p[(face-1)/2];
     if(material.z>.5){
