@@ -371,6 +371,52 @@ class SceneTests(unittest.TestCase):
             Studio(self.b, scene=scene)
 
     @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_distant_wall_has_no_self_occlusion(self):
+        import numpy as np
+
+        # Look along -Z at 30 degrees. Keep the eye inside the bounds, otherwise
+        # Studio moves the near plane up to the wall and masks precision loss.
+        b = self.b = self.Build((368, 8, 612))
+        b.box((0, 0, 0), (31, 7, 0), "white_concrete")
+        b.put((367, 4, 611), "stone")
+        view = dict(width=192, aspect=3, eye=(365.5, 3.5, 606.72), target=(15.5, 3.5, 0.5), fov=1.4)
+        with self.studio(self.prepare()) as gpu:
+            gpu.set_light("solid")
+            wall = np.asarray(gpu.render(**view), float)
+            self.assertEqual(gpu.near, 0.05)
+            camera = gpu._camera
+
+            def close_clip(*args):
+                far = camera(*args)
+                gpu.near = gpu.main["nearZ"].value = 690.0
+                return far
+
+            # Same geometry, shading and projection, with precise depth at the wall.
+            with patch.object(gpu, "_camera", close_clip):
+                reference = np.asarray(gpu.render(**view), float)
+        diff = (wall - reference).mean(axis=2)
+        self.assertLessEqual(abs(diff.mean()), 0.3)
+        self.assertLessEqual(diff.std(), 0.3)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_distant_wall_hides_earlier_quads(self):
+        import numpy as np
+
+        # Back (blue) is submitted before front (red). Every sample hits both.
+        b = self.b = self.Build((6, 6, 3806))
+        b.box((0, 0, 0), (5, 5, 0), "blue_concrete")
+        b.box((0, 0, 2), (5, 5, 2), "red_concrete")
+        b.put((3, 3, 3805), "stone")
+        with self.studio(self.prepare(), samples=1) as gpu:
+            gpu.set_light("solid")
+            for d in (2452, 3800):
+                with self.subTest(distance=d):
+                    frame = gpu.render(width=64, eye=(2.5, 2.5, d + 2.5), target=(2.5, 2.5, 2), fov=0.06)
+                    self.assertEqual(gpu.near, 0.05)
+                    red, _, blue = np.asarray(frame).T
+                    self.assertEqual(np.count_nonzero(blue >= red), 0)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
     def test_edit_rebind_matches_fresh_context(self):
         scene = self.prepare()
         pool = {"width": 613, "eye": (6, 6, 8), "target": (6, 1, 4), "tick": 11}
