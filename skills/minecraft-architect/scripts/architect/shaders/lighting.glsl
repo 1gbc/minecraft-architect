@@ -20,9 +20,9 @@ vec3 horizon(){
 #include "contacts.glsl"
 
 // plane.xy is the receiver depth gradient in blocks per shadow texel.
-// plane.z is the range covered by contact rays, or zero for hardware PCF.
-float separation(vec3 q,vec3 plane,float rise){
-    if(plane.z==0.){
+// plane.z is the range covered by contact rays on coarse shadow maps.
+float separation(vec3 q,vec3 plane,float rise,bool coarse){
+    if(!coarse){
         float gap=max(0.,q.z-textureLod(blockerMap,q.xy,0.).r)*sunDepth;
         return max(0.,gap-step(.0001,gap)*rise);
     }
@@ -36,8 +36,8 @@ float separation(vec3 q,vec3 plane,float rise){
     return z<1. && gap>plane.z?max(0.,raw-rise):0.;
 }
 
-float visibility(vec3 q,vec3 plane){
-    if(plane.z==0.) return textureLod(shadowMap,q,0.);
+float visibility(vec3 q,vec3 plane,bool coarse){
+    if(!coarse) return textureLod(shadowMap,q,0.);
     ivec2 size=textureSize(blockerMap,0);
     vec2 pos=q.xy*vec2(size)-.5,f=fract(pos);
     ivec2 cell=ivec2(floor(pos));
@@ -51,6 +51,34 @@ float visibility(vec3 q,vec3 plane){
     // ground continues beyond the depth range of the shadow map.
     vec4 v=max(step(vec4(1.),z),1.-smoothstep(.9*plane.z,plane.z,gap));
     return mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y);
+}
+
+float sunDisk(vec3 projected,vec3 plane,vec2 tilt,float cosine,float radius,
+              float floorRadius,float spread,out vec2 d,bool coarse){
+    // Probe opposite points of each filter diameter. A single fixed search
+    // radius can leave a hard step inside a wide penumbra. Prefer each
+    // endpoint, falling back to the centre or the first pair that hit.
+    float middle=separation(projected,plane,0.,coarse);
+    float angle=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+    float ring=.06+.88*fract(dot(gl_FragCoord.xy,vec2(.754877666,.569840296)));
+    d=vec2(cos(angle),sin(angle));
+    float lit=0.;
+    for(int i=0;i<4;i++){
+        d=mat2(-.7374,.6755,-.6755,-.7374)*d;
+        vec2 disk=d*sqrt((float(i)+ring)/4.);
+        float slope=dot(tilt,disk)/cosine;
+        vec3 dir=vec3(disk*shadowScale,slope/sunDepth);
+        vec2 gap=vec2(separation(projected+dir*radius,plane,slope*radius,coarse),
+                      separation(projected-dir*radius,plane,-slope*radius,coarse));
+        if(middle<=0.) middle=max(gap.x,gap.y);
+        gap=mix(vec2(middle),gap,greaterThan(gap,vec2(0.)));
+        vec2 r=max(vec2(floorRadius),min(vec2(radius),gap*spread));
+        // Opposite directions contribute in proportion to their incidence.
+        float weight=clamp(spread*slope,-.8,.8);
+        lit+=(1.+weight)*visibility(projected+dir*r.x,plane,coarse);
+        lit+=(1.-weight)*visibility(projected-dir*r.y,plane,coarse);
+    }
+    return lit;
 }
 
 // The depth target fits the entire supplied volume. A physical light well can
@@ -86,29 +114,12 @@ float sunlight(vec3 p,vec3 normal){
     // Retain the tighter limit for narrow openings under high sun.
     float radius=mix(clamp(.25/cosine,1.,2.75),.58,smoothstep(.32,.80,sun.y));
     float floorRadius=.86*max(pitch.x,pitch.y)*cosine;
-    // Probe opposite points of each filter diameter. A single fixed search
-    // radius can leave a hard step inside a wide penumbra. Prefer each
-    // endpoint, falling back to the centre or the first pair that hit.
-    float middle=separation(projected,plane,0.);
-    float angle=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
-    float ring=.06+.88*fract(dot(gl_FragCoord.xy,vec2(.754877666,.569840296)));
-    vec2 d=vec2(cos(angle),sin(angle));
-    float lit=0.;
-    for(int i=0;i<4;i++){
-        d=mat2(-.7374,.6755,-.6755,-.7374)*d;
-        vec2 disk=d*sqrt((float(i)+ring)/4.);
-        float slope=dot(tilt,disk)/cosine;
-        vec3 dir=vec3(disk*shadowScale,slope/sunDepth);
-        vec2 gap=vec2(separation(projected+dir*radius,plane,slope*radius),
-                      separation(projected-dir*radius,plane,-slope*radius));
-        if(middle<=0.) middle=max(gap.x,gap.y);
-        gap=mix(vec2(middle),gap,greaterThan(gap,vec2(0.)));
-        vec2 r=max(vec2(floorRadius),min(vec2(radius),gap*spread));
-        // Opposite directions contribute in proportion to their incidence.
-        float weight=clamp(spread*slope,-.8,.8);
-        lit+=(1.+weight)*visibility(projected+dir*r.x,plane);
-        lit+=(1.-weight)*visibility(projected-dir*r.y,plane);
-    }
+    vec2 d;
+    float lit;
+    // Keep the filter choice outside the taps. Both paths use the same
+    // sample pattern and leave the last direction for the contact rays.
+    if(plane.z==0.) lit=sunDisk(projected,plane,tilt,cosine,radius,floorRadius,spread,d,false);
+    else lit=sunDisk(projected,plane,tilt,cosine,radius,floorRadius,spread,d,true);
     // Bound the main filter at contact without multiplying two shadows.
     float clearance=lit>0.?contactLight(p,normal,sun,d,spread):1.;
     return min(8.*clearance,lit)*(cosine/8.);
