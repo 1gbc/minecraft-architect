@@ -1,6 +1,8 @@
 # Block data
 
-The [Java 1.21.1 state index](scripts/architect/states-1.21.1.json) groups block names, properties and default states using [misode/mcmeta](https://github.com/misode/mcmeta/blob/1.21.1-summary/blocks/data.json). It uses simplified collision categories based on [PrismarineJS/minecraft-data](https://github.com/PrismarineJS/minecraft-data#license). The previews use procedural materials. No game textures or client files are included.
+The [Java 1.21.1 state index](scripts/architect/states-1.21.1.json) groups block names, properties and default states using [misode/mcmeta](https://github.com/misode/mcmeta/blob/1.21.1-summary/blocks/data.json). It uses simplified collision categories based on [PrismarineJS/minecraft-data](https://github.com/PrismarineJS/minecraft-data#license). The basic CPU preview uses procedural materials. Optional enhanced previews read models and textures from a local, original Java 1.21.1 client JAR. No game textures or client files are included.
+
+When explicitly authorized, the resource helper can obtain the original client directly from Mojang using the [official version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json). Only enable this if you have the right to use Minecraft. Follow the [Minecraft EULA](https://www.minecraft.net/en-us/eula) and [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines). Do not redistribute the client, its assets or the local cache.
 
 ## PrismarineJS/minecraft-data
 

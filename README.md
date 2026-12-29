@@ -50,7 +50,7 @@ $minecraft-architect 在 41 × 35 格的河岸地块上建一座两层茶馆。�
 
 **想直接进世界**，请下载对应的存档 ZIP，把含 `level.dat` 的整个文件夹解压到 Java 1.21.1 实例的 `saves` 目录，保留已有世界。想放进自己的地图，可用支持 Sponge v3 的 WorldEdit 导入 `.schem`，或用 Litematica 加载 `.litematic`。两者原点都在设计范围的西北底角。粘贴前建议备份地图。
 
-预览使用方块几何与程序材质，剖面用 CPU 绘制。两个示例的三种格式已在本地逐格比对，路线按简化碰撞模型检查。尚未在游戏里加载、粘贴或实走。
+上面的示例图保留初版的程序材质，剖面用普通 CPU 绘制。两个示例的三种格式已在本地逐格比对，路线按简化碰撞模型检查。尚未在游戏里加载、粘贴或实走。
 
 <a id="python"></a>
 
@@ -63,12 +63,16 @@ python -m pip install -r skills/minecraft-architect/requirements.txt
 python -B skills/minecraft-architect/scripts/build.py skills/minecraft-architect/scripts/examples/river_bookshop.py --name shop --out work/shop --formats schem,litematic,world --views cover,cut,detail --strict
 ```
 
-打开 `work/shop` 查看三个游戏文件、PNG、材料表和 `shop-check.json`。重跑时换一个输出目录。只看草稿可加 `--draft`。可选的 `--studio dusk` 暮景与 `--studio day` 日景需要 `moderngl` 和可创建独立上下文的 OpenGL 3.3 驱动。
+打开 `work/shop` 查看三个游戏文件、PNG、材料表和 `shop-check.json`。重跑时换一个输出目录。只看草稿可加 `--draft`。交付前确认命令成功，并核对本轮报告的 `verified_files`。
+
+需要原版材质时，见[增强预览](skills/minecraft-architect/references/photography.md#增强预览)。用 `--vanilla` 检查透视图里的贴图和朝向。`--studio` 拍日照，加 `--time dusk` 看暮色和灯光。`--studio solid` 看暗处构造。剖面和分层始终用普通 CPU。
+
+两个增强模式都需要 Numba 和原版 Java 1.21.1 客户端 JAR。**从旧版升级时，Studio 也需要这两项**，另需 ModernGL 5 和 OpenGL 3.3。用 `--client-jar` 或 `CLIENT_JAR` 指定本地文件。下载须明确授权，`--offline` 可禁止本次下载。核对报告中每张图的 `renderer`，确认实际出图方式。
 
 设计文件是会在本机执行的 Python 代码。请只运行自己编写或已审查的脚本。命令行负责构建和检查，按参考图或文字设计的步骤由 Codex 完成。
 
 - [编写第一个设计](skills/minecraft-architect/references/toolkit.md) · [构图与地标复刻](skills/minecraft-architect/references/design.md) · [地形衔接](skills/minecraft-architect/references/landscape.md) · [取景与材质](skills/minecraft-architect/references/photography.md)
-- 用 `python -B -m unittest discover -s tests -v` 验证两个示例和草稿模式。发布文件的 [SHA-256 校验值](https://github.com/1gbc/minecraft-architect/releases/latest/download/SHA256SUMS.txt) 随安装包提供。
+- 用 `python -B -m unittest discover -s tests -v` 验证示例、导出和预览。测试不下载客户端。要跑原版材质与 Studio 测试，请装好可选依赖、设置 `CLIENT_JAR` 并核对跳过项。发布文件的 [SHA-256 校验值](https://github.com/1gbc/minecraft-architect/releases/latest/download/SHA256SUMS.txt) 随安装包提供。
 - 工具使用 Java 1.21.1 原版方块。[方块数据来源](skills/minecraft-architect/THIRD_PARTY_NOTICES.md) 随包附带。需要 GTNH 1.7.10 的旧版蓝图可使用 [GTNH 建筑师](https://github.com/1gbc/gtnh-architect)。
 
 欢迎所有人下载、安装并用这个技能和示例创作自己的建筑。项目不包含游戏客户端、原版贴图、模组或玩家存档，与 Mojang、Microsoft、WorldEdit 和 Litematica 官方无隶属关系。
@@ -90,4 +94,4 @@ $minecraft-architect Build a two-story riverside bookshop with a walkable roof t
 Check the stairs and export a Java 1.21.1 world ZIP, a .schem and an interior preview.
 ```
 
-You can also [download the sample buildings](#examples) without installing the skill. The previews are rendered from block data. File checks and static route checks do not guarantee in-game behavior.
+You can also [download the sample buildings](#examples) without installing the skill. The previews are rendered from block data. For textured perspective views, use `--vanilla`. Use `--studio` for daylight, add `--time dusk` for evening light, or use `--studio solid` to inspect the structure. Both modes need Numba and the original Java 1.21.1 client JAR. Studio also needs ModernGL 5 and OpenGL 3.3. Set `CLIENT_JAR` or use `--client-jar` to select a local file. Downloads require explicit opt-in. Use `--offline` to block downloads even after opting in. File checks and static route checks do not guarantee in-game behavior.
