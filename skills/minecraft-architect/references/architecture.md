@@ -6,6 +6,7 @@
 
 | 题目中的线索 | 先读 | 继续推到一格、一间或一段路 |
 | --- | --- | --- |
+| 世界建筑展、复刻比例、旧图返修 | [按实建问题读案例](atlas.md)，从[中日殿宇和城墙](atlas-courts.md)、[哥特教堂](atlas-gothic.md)到[大穹顶与环廊](atlas-monuments.md) | [巴黎街区](atlas-paris.md)、[迁建与接路](atlas-grounds.md)、[传送和验收](atlas-visits.md) |
 | 史前聚落、两河、古埃及、古希腊、罗马 | [聚落、台庙、柱厅、神庙、穹顶](historic.md) | [良渚水门、印度河街沟、阿玛尔纳、希腊剧场与市集、奥斯蒂亚公寓](ancient-cities.md) |
 | 秦汉、南北朝、隋唐 | [台榭、汉阙、院落明器、莫高窟、明德门、赵州桥](early-china.md) | [唐代殿堂与斗拱](china-timber.md) |
 | 中国城市、村落、宫殿、民居 | [四合院、天井、土楼、地坑院、廊桥与梯田](east-asia.md) | [唐宋辽金元明清木构、抬梁与穿斗试搭](china-timber.md) |

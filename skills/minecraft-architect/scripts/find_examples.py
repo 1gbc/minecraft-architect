@@ -80,7 +80,65 @@ ALIASES = {
     "deconstructivism": "解构",
     "siheyuan": "四合院",
     "tulou": "土楼",
+    "architectureatlas": "世界建筑展",
+    "atlas": "世界建筑展",
+    "paris": "巴黎",
+    "eiffeltower": "埃菲尔铁塔",
+    "louvre": "卢浮宫",
+    "arcdetriomphe": "凯旋门",
+    "toweroflondon": "伦敦塔",
+    "palaceofwestminster": "威斯敏斯特宫",
+    "koelnerdom": "科隆大教堂",
+    "kölnerdom": "科隆大教堂",
+    "colognecathedral": "科隆大教堂",
+    "notredame": "圣母院",
+    "notredame2019": "灾后对照",
+    "圣母院2019": "灾后对照",
+    "duomomilano": "米兰大教堂",
+    "notre-dame": "圣母院",
+    "duomodimilano": "米兰大教堂",
+    "sensoji": "浅草寺",
+    "kuonji": "久远寺",
+    "fushimiinari": "伏见稻荷",
+    "templeofheaven": "天坛",
+    "forbiddencity": "故宫",
+    "紫禁城": "故宫",
+    "kremlin": "克里姆林宫",
+    "moscowkremlin": "克里姆林宫",
+    "redsquare": "红场",
+    "stbasil": "圣瓦西里",
+    "圣巴西尔": "圣瓦西里",
+    "gum": "古姆商场",
+    "santamariadelfiore": "圣母百花大教堂",
+    "sanpietro": "圣彼得大教堂",
+    "vittoriano": "维托里亚诺",
+    "reggiadicaserta": "卡塞塔王宫",
+    "colosseum": "斗兽场",
+    "colosseo": "斗兽场",
+    "卡萨塔": "卡塞塔",
+    "uscapitol": "国会大厦",
+    "whitehouse": "白宫",
+    "washingtonmonument": "华盛顿纪念碑",
+    "reflectingpool": "林肯倒影池",
+    "lincolnmemorial": "林肯纪念堂",
+    "pentagon": "五角大楼",
+    "haussmann": "奥斯曼式",
+    "艾菲尔": "埃菲尔",
+    "tp": "传送",
+    "口字形": "口字型",
+    "回字型": "口字型",
+    "艾菲尔铁塔": "埃菲尔铁塔",
+    "圣巴西尔大教堂": "圣瓦西里大教堂",
+    "卡萨塔王宫": "卡塞塔王宫",
+    "卡塞塔皇宫": "卡塞塔王宫",
+    "踏板": "压力板",
+    "断路": "断头路",
+    "白边": "路缘",
+    "路沿": "路缘",
+    "踩错板": "压力板",
+    "口字": "口字型",
 }
+MAX_ALIAS_LENGTH = max(map(len, ALIASES))
 
 
 def plain(s):
@@ -113,12 +171,31 @@ def passages(path):
             block.append((i, plain(line)))
 
 
+def query_words(terms):
+    """Keep multiword aliases together even when followed by a component name."""
+    parts = [compact(w) for w in terms if w.strip()]
+    words = []
+    i = 0
+    while i < len(parts):
+        # For example, "Kölner Dom 塔梯" is one place and one component.
+        word = parts[i]
+        end = i + 1
+        candidate = word
+        for j in range(end, len(parts)):
+            candidate += parts[j]
+            if candidate in ALIASES:
+                word, end = candidate, j + 1
+            if len(candidate) >= MAX_ALIAS_LENGTH:
+                break
+        words.append(word)
+        i = end
+    return list(dict.fromkeys(words))
+
+
 def find(terms, limit=6):
-    words = list(dict.fromkeys(compact(w) for w in terms if w.strip()))
+    words = query_words(terms)
     if not words:
         return []
-    if "".join(words) in ALIASES:
-        words = ["".join(words)]
     patterns = [tuple(dict.fromkeys((word, ALIASES.get(word, word)))) for word in words]
     results = []
     for path in sorted(LIBRARY.glob("*.md")):

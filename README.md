@@ -35,10 +35,13 @@ $minecraft-architect 在 41 × 35 格的河岸地块上建一座两层茶馆。�
 
 从[世界建筑索引](skills/minecraft-architect/references/architecture.md)按地点、年代或空间问题选读。想做临街店铺，可以先比较[欧洲街屋](skills/minecraft-architect/references/europe-streets.md)与[日本町家](skills/minecraft-architect/references/east-asia.md)，再用[剖面工具](skills/minecraft-architect/references/sections.md)推敲柱距和屋顶，用[门禁与视线检查](skills/minecraft-architect/references/access.md)核对打烊后的通道。
 
+[世界建筑展建造手记](skills/minecraft-architect/references/atlas.md)记录大型展览里实际遇到的问题。可以查[科隆塔梯和巴黎圣母院的拱顶](skills/minecraft-architect/references/atlas-gothic.md)、[故宫和天坛的轴线](skills/minecraft-architect/references/atlas-courts.md)、[巴黎路口和住宅院落](skills/minecraft-architect/references/atlas-paris.md)，也可以读[迁建](skills/minecraft-architect/references/atlas-grounds.md)和[传送站复查](skills/minecraft-architect/references/atlas-visits.md)。仓库提供这些做法和下方练习，未附大型展览存档。
+
 [四座书馆](skills/minecraft-architect/references/reading-rooms.md)和[六个小工程](skills/minecraft-architect/references/field-exercises.md)各有独立的设计练习，也能组成一座[十座建筑漫游场](skills/minecraft-architect/scripts/examples/atlas.py)。从仓库根目录运行以下命令，即可检索资料、检查动线并生成练习场草稿。
 
 ```sh
 python -B skills/minecraft-architect/scripts/find_examples.py 街屋 借景
+python -B skills/minecraft-architect/scripts/find_examples.py 巴黎 断头路
 python -B skills/minecraft-architect/scripts/build.py skills/minecraft-architect/scripts/examples/atlas.py --name studies --out work/studies --formats world --draft --views top
 ```
 
