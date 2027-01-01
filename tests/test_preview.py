@@ -371,6 +371,52 @@ class SceneTests(unittest.TestCase):
             Studio(self.b, scene=scene)
 
     @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_distant_wall_has_no_self_occlusion(self):
+        import numpy as np
+
+        # Look along -Z at 30 degrees. Keep the eye inside the bounds, otherwise
+        # Studio moves the near plane up to the wall and masks precision loss.
+        b = self.b = self.Build((368, 8, 612))
+        b.box((0, 0, 0), (31, 7, 0), "white_concrete")
+        b.put((367, 4, 611), "stone")
+        view = dict(width=192, aspect=3, eye=(365.5, 3.5, 606.72), target=(15.5, 3.5, 0.5), fov=1.4)
+        with self.studio(self.prepare()) as gpu:
+            gpu.set_light("solid")
+            wall = np.asarray(gpu.render(**view), float)
+            self.assertEqual(gpu.near, 0.05)
+            camera = gpu._camera
+
+            def close_clip(*args):
+                far = camera(*args)
+                gpu.near = gpu.main["nearZ"].value = 690.0
+                return far
+
+            # Same geometry, shading and projection, with precise depth at the wall.
+            with patch.object(gpu, "_camera", close_clip):
+                reference = np.asarray(gpu.render(**view), float)
+        diff = (wall - reference).mean(axis=2)
+        self.assertLessEqual(abs(diff.mean()), 0.3)
+        self.assertLessEqual(diff.std(), 0.3)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_distant_wall_hides_earlier_quads(self):
+        import numpy as np
+
+        # Back (blue) is submitted before front (red). Every sample hits both.
+        b = self.b = self.Build((6, 6, 3806))
+        b.box((0, 0, 0), (5, 5, 0), "blue_concrete")
+        b.box((0, 0, 2), (5, 5, 2), "red_concrete")
+        b.put((3, 3, 3805), "stone")
+        with self.studio(self.prepare(), samples=1) as gpu:
+            gpu.set_light("solid")
+            for d in (2452, 3800):
+                with self.subTest(distance=d):
+                    frame = gpu.render(width=64, eye=(2.5, 2.5, d + 2.5), target=(2.5, 2.5, 2), fov=0.06)
+                    self.assertEqual(gpu.near, 0.05)
+                    red, _, blue = np.asarray(frame).T
+                    self.assertEqual(np.count_nonzero(blue >= red), 0)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
     def test_edit_rebind_matches_fresh_context(self):
         scene = self.prepare()
         pool = {"width": 613, "eye": (6, 6, 8), "target": (6, 1, 4), "tick": 11}
@@ -651,6 +697,42 @@ class SceneTests(unittest.TestCase):
                     self.assertGreater(line[~rails].min() - line[rails].max(), 30)
 
     @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_coarse_shadow_map_does_not_shade_its_own_plane(self):
+        import numpy as np
+
+        # Extend only the empty bounds. The same lit floor then spans far
+        # fewer shadow texels per block along the projected long axis.
+        def floor(width):
+            b = self.b = self.Build((width, 1, 16))
+            b.box((0, 0, 0), (63, 0, 15), "white_concrete")
+            with self.studio(self.prepare()) as gpu:
+                gpu.set_light("day", sun_elevation=45, sun_azimuth=90)
+                image = gpu.render(
+                    width=192, aspect=2, eye=(31.5, 8.5, 7.5), target=(31.5, 0.5, 7.5), fov=70
+                )
+                return np.asarray(image, float)
+
+        reference = floor(64)
+        coarse = floor(16384)
+        self.assertLessEqual(np.abs(coarse - reference).mean(), 0.3)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
+    def test_coarse_shadow_map_keeps_blockers_beyond_contact_range(self):
+        import numpy as np
+
+        b = self.b = self.Build((8192, 9, 16))
+        b.box((0, 0, 0), (63, 0, 15), "white_concrete")
+        b.box((35, 1, 0), (35, 8, 15), "white_concrete")
+        with self.studio(self.prepare()) as gpu:
+            gpu.set_light("day", sun_elevation=45, sun_azimuth=90)
+            image = gpu.render(
+                width=192, aspect=2, eye=(26.5, 10.5, 7.5), target=(26.5, 0.5, 7.5), fov=70
+            )
+        # The wall casts to x=27. Both strips are out of reach of the short rays.
+        red = np.asarray(image)[:, :, 0]
+        self.assertGreater(red[:, 58:72].mean(), red[:, 120:134].mean() + 20)
+
+    @unittest.skipUnless(find_spec("moderngl"), "Studio needs ModernGL")
     def test_contact_shadows_follow_straight_edges(self):
         import numpy as np
 
@@ -870,9 +952,32 @@ class SceneTests(unittest.TestCase):
             np.testing.assert_array_equal(face(b, (3, 2, z), 5)[:, 1] >> 6, 3)
 
         b.put((2, 2, z), "stone")
-        with patch("architect.preview.irradiance.propagate") as extra:
+        with patch("architect.preview.irradiance._block_light") as extra:
             self.assertFalse(face(b, (3, 2, z), 5)[:, 1].any())
             extra.assert_not_called()
+
+    def test_cool_light_uses_bounded_windows_across_tile_corners(self):
+        import numpy as np
+
+        from architect.preview import irradiance
+
+        # The same lamp reaches four tiles, even after extending the unlit end.
+        for width in (144, 304):
+            with self.subTest(width=width):
+                b = self.Build((width, 6, 144))
+                b.box((0, 0, 0), (width - 1, 0, 143), "stone")
+                b.put((64, 1, 64), "sea_lantern")
+                sc = self.Scene.from_build(b, self.assets, origin=(-35, -4, -97), tile=37)
+                with patch.object(irradiance, "_COLD_TILE", width):
+                    expected = irradiance.fields(b, sc)
+                with (
+                    patch.object(irradiance, "_COLD_TILE", 32),
+                    patch.object(irradiance, "_block_light", wraps=irradiance._block_light) as solve,
+                ):
+                    actual = irradiance.fields(b, sc)
+                self.assertEqual([c.args[0].shape for c in solve.call_args_list], [(8, 64, 64)] * 4)
+                self.assertTrue((actual[:, :, 1] >> 6).any())
+                np.testing.assert_array_equal(actual, expected)
 
     def test_cool_lamps_reach_recessed_faces(self):
         import numpy as np

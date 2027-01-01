@@ -19,8 +19,66 @@ vec3 horizon(){
 
 #include "contacts.glsl"
 
-float separation(vec3 q){
-    return max(0.,q.z-textureLod(blockerMap,q.xy,0.).r)*sunDepth;
+// plane.xy is the receiver depth gradient in blocks per shadow texel.
+// plane.z is the range covered by contact rays on coarse shadow maps.
+float separation(vec3 q,vec3 plane,float rise,bool coarse){
+    if(!coarse){
+        float gap=max(0.,q.z-textureLod(blockerMap,q.xy,0.).r)*sunDepth;
+        return max(0.,gap-step(.0001,gap)*rise);
+    }
+    ivec2 size=textureSize(blockerMap,0);
+    vec2 pos=q.xy*vec2(size);
+    ivec2 at=clamp(ivec2(floor(pos)),ivec2(0),size-1);
+    float z=texelFetch(blockerMap,at,0).r;
+    float raw=(q.z-z)*sunDepth;
+    float gap=raw+dot(plane.xy,vec2(at)+.5-pos);
+    // Test at the texel centre. Measure penumbra width from the original receiver.
+    return z<1. && gap>plane.z?max(0.,raw-rise):0.;
+}
+
+float visibility(vec3 q,vec3 plane,bool coarse){
+    if(!coarse) return textureLod(shadowMap,q,0.);
+    ivec2 size=textureSize(blockerMap,0);
+    vec2 pos=q.xy*vec2(size)-.5,f=fract(pos);
+    ivec2 cell=ivec2(floor(pos));
+    ivec2 a=clamp(cell,ivec2(0),size-1);
+    ivec2 b=clamp(cell+1,ivec2(0),size-1);
+    vec4 z=vec4(texelFetch(blockerMap,a,0).r,texelFetch(blockerMap,ivec2(b.x,a.y),0).r,
+                texelFetch(blockerMap,ivec2(a.x,b.y),0).r,texelFetch(blockerMap,b,0).r);
+    vec2 lo=plane.xy*(vec2(a)-pos),hi=plane.xy*(vec2(b)-pos);
+    vec4 gap=(q.z-z)*sunDepth+vec4(lo.x,hi.x,lo.x,hi.x)+vec4(lo.yy,hi.yy);
+    // Compare before filtering. A cleared texel stays lit even where the
+    // ground continues beyond the depth range of the shadow map.
+    vec4 v=max(step(vec4(1.),z),1.-smoothstep(.9*plane.z,plane.z,gap));
+    return mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y);
+}
+
+float sunDisk(vec3 projected,vec3 plane,vec2 tilt,float cosine,float radius,
+              float floorRadius,float spread,out vec2 d,bool coarse){
+    // Probe opposite points of each filter diameter. A single fixed search
+    // radius can leave a hard step inside a wide penumbra. Prefer each
+    // endpoint, falling back to the centre or the first pair that hit.
+    float middle=separation(projected,plane,0.,coarse);
+    float angle=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+    float ring=.06+.88*fract(dot(gl_FragCoord.xy,vec2(.754877666,.569840296)));
+    d=vec2(cos(angle),sin(angle));
+    float lit=0.;
+    for(int i=0;i<4;i++){
+        d=mat2(-.7374,.6755,-.6755,-.7374)*d;
+        vec2 disk=d*sqrt((float(i)+ring)/4.);
+        float slope=dot(tilt,disk)/cosine;
+        vec3 dir=vec3(disk*shadowScale,slope/sunDepth);
+        vec2 gap=vec2(separation(projected+dir*radius,plane,slope*radius,coarse),
+                      separation(projected-dir*radius,plane,-slope*radius,coarse));
+        if(middle<=0.) middle=max(gap.x,gap.y);
+        gap=mix(vec2(middle),gap,greaterThan(gap,vec2(0.)));
+        vec2 r=max(vec2(floorRadius),min(vec2(radius),gap*spread));
+        // Opposite directions contribute in proportion to their incidence.
+        float weight=clamp(spread*slope,-.8,.8);
+        lit+=(1.+weight)*visibility(projected+dir*r.x,plane,coarse);
+        lit+=(1.-weight)*visibility(projected-dir*r.y,plane,coarse);
+    }
+    return lit;
 }
 
 // The depth target fits the entire supplied volume. A physical light well can
@@ -32,43 +90,36 @@ float sunlight(vec3 p,vec3 normal){
     // Project one texel of each shadow axis onto the receiver normal.
     vec2 pitch=1./(shadowScale*vec2(textureSize(shadowMap,0)));
     vec2 tilt=(sunProjection*normal).xy*.5/shadowScale;
-    float bias=min(.21,dot(abs(tilt),pitch)+.001);
-    // Keep the filter on the original light ray, even at contact.
-    float advance=min(.8,bias/cosine);
-    vec3 offset=normal*bias+(sun-normal*cosine)*advance;
+    float bias=dot(abs(tilt),pitch)+.001;
+    float spread=mix(.024,.033,amber());
+    vec3 plane=vec3(0.),offset;
+    if(bias>.21){
+        // Even the grazing edge of the sun disk should hit the blocker
+        // before localLight starts fading at sqrt(6.) blocks. Grow from
+        // the old ray offset over the first doubling of the footprint.
+        float reach=max(.001/cosine,sqrt(6.)*(1.-spread*length(tilt)/cosine));
+        reach=mix(min(reach,min(.8,.21/cosine)),reach,smoothstep(.21,.42,bias));
+        plane=vec3(tilt*pitch/cosine,reach);
+        offset=vec3(0.);
+    }else{
+        // Keep the filter on the original light ray, even at contact.
+        float advance=min(.8,bias/cosine);
+        offset=normal*bias+(sun-normal*cosine)*advance;
+    }
     vec3 projected=sunProjection*(p+offset-center)*.5+.5;
     // The optional flat world outside the Build can also receive its shadow.
     if(any(lessThan(projected.xy,vec2(0.))) || any(greaterThan(projected.xy,vec2(1.)))) return cosine;
-    projected.z=min(projected.z,.999999);
+    if(plane.z==0.) projected.z=min(projected.z,.999999);
     // A disk normal to the light projects to an ellipse on a grazing surface.
     // Retain the tighter limit for narrow openings under high sun.
     float radius=mix(clamp(.25/cosine,1.,2.75),.58,smoothstep(.32,.80,sun.y));
     float floorRadius=.86*max(pitch.x,pitch.y)*cosine;
-    // Probe opposite points of each filter diameter. A single fixed search
-    // radius can leave a hard step inside a wide penumbra. Prefer each
-    // endpoint, falling back to the centre or the first pair that hit.
-    float middle=separation(projected);
-    float spread=mix(.024,.033,amber());
-    float angle=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
-    float ring=.06+.88*fract(dot(gl_FragCoord.xy,vec2(.754877666,.569840296)));
-    vec2 d=vec2(cos(angle),sin(angle));
-    float lit=0.;
-    for(int i=0;i<4;i++){
-        d=mat2(-.7374,.6755,-.6755,-.7374)*d;
-        vec2 disk=d*sqrt((float(i)+ring)/4.);
-        float slope=dot(tilt,disk)/cosine;
-        vec3 dir=vec3(disk*shadowScale,slope/sunDepth);
-        vec2 gap=vec2(separation(projected+dir*radius),separation(projected-dir*radius));
-        // Remove the depth change of the plane itself from each blocker distance.
-        gap=max(vec2(0.),gap-step(vec2(.0001),gap)*vec2(1.,-1.)*slope*radius);
-        if(middle<=0.) middle=max(gap.x,gap.y);
-        gap=mix(vec2(middle),gap,greaterThan(gap,vec2(0.)));
-        vec2 r=max(vec2(floorRadius),min(vec2(radius),gap*spread));
-        // Opposite directions contribute in proportion to their incidence.
-        float weight=clamp(spread*slope,-.8,.8);
-        lit+=(1.+weight)*textureLod(shadowMap,projected+dir*r.x,0.);
-        lit+=(1.-weight)*textureLod(shadowMap,projected-dir*r.y,0.);
-    }
+    vec2 d;
+    float lit;
+    // Keep the filter choice outside the taps. Both paths use the same
+    // sample pattern and leave the last direction for the contact rays.
+    if(plane.z==0.) lit=sunDisk(projected,plane,tilt,cosine,radius,floorRadius,spread,d,false);
+    else lit=sunDisk(projected,plane,tilt,cosine,radius,floorRadius,spread,d,true);
     // Bound the main filter at contact without multiplying two shadows.
     float clearance=lit>0.?contactLight(p,normal,sun,d,spread):1.;
     return min(8.*clearance,lit)*(cosine/8.);

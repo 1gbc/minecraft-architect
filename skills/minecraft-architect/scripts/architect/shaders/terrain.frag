@@ -1,4 +1,8 @@
 #version 330
+#ifdef GL_ARB_conservative_depth
+#extension GL_ARB_conservative_depth : enable
+layout(depth_greater) out float gl_FragDepth;
+#endif
 #include "sprites.glsl"
 #include "lighting.glsl"
 in vec2 uv;
@@ -13,10 +17,11 @@ uniform sampler2D mirrorTex;
 uniform vec3 eye;
 uniform vec2 frame,scale;
 uniform mat3 view;
-uniform float span,waveTime,glassCoverage;
+uniform float waveTime,glassCoverage;
 layout(location=0,index=0) out vec4 color;
 layout(location=0,index=1) out vec4 opacity;
 
+#include "depth.glsl"
 #include "water.glsl"
 
 void reflection(inout vec3 rgb,inout float alpha,vec2 slope,inout vec3 excess){
@@ -55,6 +60,9 @@ void reflection(inout vec3 rgb,inout float alpha,vec2 slope,inout vec3 excess){
 }
 
 void main(){
+    // Keep the conservative bound outside the projection branch. This also
+    // lets drivers recognise early depth rejection without the extension.
+    gl_FragDepth=max(gl_FragCoord.z,cameraDepth());
     float area=footprint(sprite,uv);
     bool mirrored=dot(clipPlane.xyz,clipPlane.xyz)>.5;
     // Retain a sliver at the seam so rounded edge samples cannot see through a sill.

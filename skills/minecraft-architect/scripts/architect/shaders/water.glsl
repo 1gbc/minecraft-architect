@@ -5,7 +5,6 @@ uniform bool shortMirror,quantizeUV;
 // Match the reference sampler on the tested RTX hardware: 8 fractional
 // texel bits and at least 21 normalized coordinate bits.
 const uint UV_GRID=8192u*256u;
-uniform float nearZ,farZ;
 
 ivec2 bedPixel(ivec2 p){
     return ivec2(p.x,p.y%textureSize(bedDepth,0).y);
@@ -34,7 +33,7 @@ vec2 waterSlope(vec2 q,float cosine){
 }
 
 float waterPath(float z,vec3 ray,float cosine){
-    float bottom=span>0.?z*farZ:nearZ/(1.-z+z*(nearZ/farZ));
+    float bottom=viewDepth(z);
     float segment=(bottom-(view*(p-eye)).z)/max(.001,(view*ray).z);
     // Snell approximation with index 4/3. Keep some straight-ray distance
     // because the actual opaque sample can be a far wall instead of the floor.
@@ -68,10 +67,18 @@ vec3 refraction(vec2 slope,float d,float z,float alpha){
     b=bedPixel(b);
     vec4 depths=vec4(texelFetch(bedDepth,a,0).r,texelFetch(bedDepth,b,0).r,
                      texelFetch(bedDepth,ivec2(a.x,b.y),0).r,texelFetch(bedDepth,ivec2(b.x,a.y),0).r);
-    if(any(lessThanEqual(depths,vec4(gl_FragCoord.z)))) return vec3(0.);
+    if(any(lessThanEqual(depths,vec4(gl_FragDepth)))) return vec3(0.);
     vec4 gap=abs(depths-z);
+    float remaining=1.-z;
+    if(span==0.){
+        // Keep the original relative jump test in reciprocal depth.
+        float k=nearZ/(1.-nearZ/farZ);
+        float inv=1./viewDepth(z);
+        gap=k*abs(1./viewDepth(depths)-inv);
+        remaining=k*(inv-1./farZ);
+    }
     float worst=max(max(gap.x,gap.y),max(gap.z,gap.w));
-    float safe=1.-smoothstep(.04,.19,worst/max(.000001,1.-z));
+    float safe=1.-smoothstep(.04,.19,worst/max(.000001,remaining));
     vec3 shift=textureLod(bedColor,pos,0.).rgb-texelFetch(bedColor,bedPixel(ivec2(gl_FragCoord.xy)),0).rgb;
     return shift*safe*((1.-alpha)/alpha);
 }

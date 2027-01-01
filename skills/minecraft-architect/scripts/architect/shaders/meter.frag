@@ -5,7 +5,8 @@ uniform sampler2DShadow shadowMap;
 uniform mat3 view,sunProjection;
 uniform vec3 eye,center,solar;
 uniform vec2 scale;
-uniform float nearZ,farZ,span,gain;
+#include "depth.glsl"
+uniform float gain;
 uniform vec2 frame,grid;
 in vec2 screen;
 out vec4 meter;
@@ -20,7 +21,7 @@ vec3 scattering(){
     vec3 entry=min(a,b),leave=max(a,b);
     float begin=max(0.,max(entry.x,max(entry.y,entry.z)));
     float z=texelFetch(zTex,ivec2(screen*frame),0).r;
-    float end=length(v)*nearZ/(1.-z+z*(nearZ/farZ));
+    float end=length(v)*viewDepth(z);
     float dist=min(180.,min(end,min(leave.x,min(leave.y,leave.z)))-begin);
     if(dist<=0.) return vec3(0.);
     vec3 p=(sunProjection*(eye+begin*d-center))*.5+.5;

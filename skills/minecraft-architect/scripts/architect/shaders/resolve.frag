@@ -2,7 +2,8 @@
 uniform sampler2D imageTex,zTex,meterTex;
 uniform bool structural;
 uniform ivec2 samples;
-uniform float span,nearZ,farZ,lift;
+#include "depth.glsl"
+uniform float lift;
 uniform vec2 scale,frame;
 uniform mat3 view;
 in vec2 screen;
@@ -11,9 +12,8 @@ out vec4 color;
 vec3 position(vec2 uv){
     float z=texelFetch(zTex,ivec2(uv*frame),0).x;
     vec2 xy=(2.*uv-1.)/scale;
-    if(span>0.) return vec3(xy,z*farZ);
-    z=nearZ/(1.-z+z*(nearZ/farZ));
-    return vec3(xy*z,z);
+    z=viewDepth(z);
+    return vec3(span>0.?xy:xy*z,z);
 }
 
 // Only a material's indirect component receives extra contact shading.

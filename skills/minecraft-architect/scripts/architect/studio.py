@@ -34,7 +34,7 @@ void main(){
 @lru_cache(maxsize=16)
 def shader(name):
     src = (Path(__file__).with_name("shaders") / name).read_text(encoding="utf8")
-    for part in ("lighting.glsl", "contacts.glsl", "sprites.glsl", "water.glsl"):
+    for part in ("lighting.glsl", "contacts.glsl", "sprites.glsl", "depth.glsl", "water.glsl"):
         if f'#include "{part}"' in src:
             src = src.replace(f'#include "{part}"', shader(part))
     return src
